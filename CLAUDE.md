@@ -40,6 +40,7 @@
 │   ├── train.html                      # 模拟训练
 │   └── notes.html                      # 交易笔记页（目录/搜索自动生成，追加 section 即可）
 ├── strategy_rules.md                   # 策略规则文档（可能滞后）
+├── strategy_playbook.md                # 期权微观结构 × 日K 执行手册（研究笔记汇总）
 └── .gitignore
 ```
 
