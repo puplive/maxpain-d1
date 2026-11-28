@@ -151,6 +151,59 @@ export const SUB_GROUPS: SubGroup[] = [
     ],
   },
   {
+    // 涨跌幅与 ATM IV 日变化各取 60 日 z-score：
+    // 同侧 = 同向（涨+IV升=追涨 / 跌+IV升=恐慌），异侧 = 正常负相关（涨+IV降=压波 / 跌+IV降=阴跌）
+    key: 'ivDiv',
+    label: '期现背离',
+    color: '#f9ca24',
+    format: (point) => {
+      const tag =
+        point.ret === 0 || point.iv_chg === 0
+          ? ''
+          : `${point.ret > 0 ? '涨' : '跌'}+${point.iv_chg > 0 ? 'IV升' : 'IV降'} `
+      // 附上近 60 日分位：80 分位是同向背离的统计门槛
+      const ret = point.ret_pct > 0
+        ? `${signed(point.ret, 2)}%/${Math.round(point.ret_pct * 100)}分位`
+        : `${signed(point.ret, 2)}%`
+      const iv = point.iv_pct > 0
+        ? `${signed(point.iv_chg, 2)}点/${Math.round(point.iv_pct * 100)}分位`
+        : `${signed(point.iv_chg, 2)}点`
+      const level = point.atm_iv > 0
+        ? ` · IV ${(point.atm_iv * 100).toFixed(1)}%`
+        : ''
+      return `期现背离 ${tag}收 ${ret} · ΔIV ${iv}${level}`
+    },
+    series: [
+      {
+        // IV 绝对水平，单独刻度只作背景参考，不参与 z 门槛判断
+        color: '#82ccdd',
+        value: (point) => point.atm_iv,
+        width: 1,
+        alpha: 0.55,
+        scale: 'auto',
+        scaleId: 'iv_level',
+        zeroGap: true,
+      },
+      {
+        color: UP,
+        value: (point) => point.z_ret,
+        kind: 'bar',
+        sign: true,
+        scale: 'symmetric',
+        scaleId: 'iv_div',
+        zeroGap: true,
+      },
+      {
+        color: '#f9ca24',
+        value: (point) => point.z_iv,
+        width: 1,
+        scale: 'symmetric',
+        scaleId: 'iv_div',
+        zeroGap: true,
+      },
+    ],
+  },
+  {
     key: 'futVol',
     label: '期货成交量',
     color: '#54a0ff',
@@ -458,9 +511,11 @@ export function computeScales(
       }
     }
   }
-  // 统一加边距：对称刻度取绝对值最大，正值刻度从 0 起
+  // 统一加边距：跨 0 的刻度一律按 0 对称，保证零轴居中、多条指标叠加时零线重合；
+  // symmetric 取绝对值最大，positive 从 0 起
   for (const range of scales.values()) {
-    if (range.mode === 'symmetric') {
+    const crossesZero = range.min < 0 && range.max > 0
+    if (range.mode === 'symmetric' || crossesZero) {
       const abs = Math.max(Math.abs(range.min), Math.abs(range.max)) * 1.15
       if (abs <= 0) {
         range.min = -1
@@ -589,6 +644,26 @@ export function drawSubchart(
     ctx.moveTo(frame.left, y)
     ctx.lineTo(frame.right, y)
     ctx.stroke()
+    ctx.setLineDash([])
+  }
+
+  // 期现背离组的统计门槛：±0.7 虚线（约近 60 日的 80 分位，两线同侧越过才有效）
+  const divRange = scales.get('iv_div')
+  if (divRange) {
+    const divY = yOf(divRange)
+    ctx.setLineDash([2, 3])
+    ctx.strokeStyle = 'rgba(249,202,36,0.4)'
+    ctx.fillStyle = 'rgba(249,202,36,0.6)'
+    ctx.font = '9px sans-serif'
+    for (const value of [-0.7, 0.7]) {
+      const y = divY(value)
+      if (y < frame.top || y > frame.bottom) continue
+      ctx.beginPath()
+      ctx.moveTo(frame.left, y)
+      ctx.lineTo(frame.right, y)
+      ctx.stroke()
+      ctx.fillText(value > 0 ? '+0.7' : '-0.7', frame.left + 4, y - 3)
+    }
     ctx.setLineDash([])
   }
 

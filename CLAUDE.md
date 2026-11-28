@@ -15,6 +15,8 @@
 │   ├── convert_shfe.py                 # SHFE 官网 XLSX → data/shfe/*.json
 │   ├── fetch_data.py                   # AKShare 拉取（次要路径，仅 CZCE，不稳定）
 │   ├── build_web_data.py               # data/*.json → web/data/*.json（合并去重+计算衍生指标）
+│   ├── market_holidays.py              # 中美市场休市日历（CN 取 expiry_rules，US 按纽交所规则推算）
+│   ├── intl_expiries.py                # CME/ICE 国际期权参考到期日（按交易所规则推算）
 │   ├── upload_to_d1.py                 # JSON → POST /api/update → D1
 │   └── requirements.txt
 ├── data/
@@ -33,7 +35,8 @@
 ├── web/
 │   ├── data/                           # 前端静态数据（由 build_web_data.py 生成）
 │   │   ├── index.json                  # 品种列表 + 合约乘数
-│   │   ├── expiries.json               # 各品种期权到期日历（app 日历页用）
+│   │   ├── expiries.json               # 各品种期权到期日历 + CME/ICE 参考到期日（app 日历页用）
+│   │   ├── holidays.json               # 中美市场休市日历（app 日历页用）
 │   │   ├── screen.json                 # 各品种最近 61 根日线轻量字段（app 看板筛选用）
 │   │   └── {symbol}.json               # 按品种拆分的全量数据
 │   ├── index.html                      # 回测页面
@@ -89,6 +92,21 @@ python scripts/build_web_data.py
 
 > 前端所有计算（MP 趋势、止损、信号判定等）均在浏览器端完成，数据文件只提供原始指标。
 
+### 到期日历与休市日（app 日历页）
+
+- `expiries.json`：国内六所的到期记录（每个品种按到期日去重），另由
+  `scripts/intl_expiries.py` 按交易所规则推算 CME/ICE 参考到期日，交易所字段为
+  `cme` / `ice`、`last_date` 为空。覆盖 GC/SI/HG/CL/ZC/ZS/ZM/ZL/SB/CT，
+  前端用「外」前缀区分（SI 与国内工业硅重名）。国际日期按纽交所休市日近似
+  计算交易日，CME/ICE 个别品种在部分假日的交易安排不同，只作参考。
+- `holidays.json`：`scripts/market_holidays.py` 生成。`market=CN` 取
+  `expiry_rules.CN_HOLIDAYS` 的休市区间（只保留工作日），节日名称在
+  `CN_HOLIDAY_LABELS` 按区间顺序配对；`market=US` 按纽交所全天休市规则推算
+  （元旦周六不补休、六月节从 2022 年起、含国葬临时休市）。
+- app 后端接口：`GET /api/expiries`、`GET /api/holidays`，均读 `web/data/`
+  下对应文件，文件缺失时返回空列表。新增年份时 CN 休市表在 `expiry_rules.py` 补，
+  名称在 `market_holidays.py` 同步补。
+
 ### 期权链口径（oc_chain / ocm）
 
 - `oc_chain`：全月份按行权价汇总的轻量链，含 OI/IV/成交量/收盘价/Δ加权对冲当量，
@@ -107,6 +125,11 @@ python scripts/build_web_data.py
   SHFE/CFFEX 没有，读不到时按 0。`gflow/gexp` 依赖 `ocm`，旧数据没有 `ocm` 时为 0。
   `liqp` 是强平/被动减仓的代理：期货持仓量日减幅(%)×当日涨跌幅(%)
   （只统计减仓日、按涨跌方向带符号），不假设保证金率——保证金数据行情里没有。
+  期现背离组（附图「期现背离」）：`ret` 是期货收盘日涨跌幅(%)，`iv_chg` 是
+  ATM IV 日变化(vol 点)，各自 60 日滚动 z-score（`z_ret`/`z_iv`，样本不足或
+  缺失为 0、截断 ±4）后共用一条对称刻度；`ret_pct`/`iv_pct` 是两者在近 60 个
+  有效值中的分位（0~1），悬停面板显示；`atm_iv` 是 IV 绝对水平（小数），前端
+  用单独刻度叠画作背景参考；读法见 `strategy_playbook.md` 1.4。
 - 旧数据没有 `ocm` 时自动回退「全月份 + 近月 dte」口径，重跑转换脚本后生效；
   转换脚本改动后仍需 `python scripts/build_web_data.py` 才会写到 `web/data/`。
 

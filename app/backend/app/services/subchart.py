@@ -10,6 +10,10 @@
 - 行权量 exv：转换脚本写入的当日合计行权量（CZCE/DCE/GFEX 有，SHFE/CFFEX 为 0）
 - 被动压力 liqp：期货持仓量日减幅(%)×当日涨跌幅(%)，只取减仓日、按涨跌方向带符号；
   作为强平/被动减仓的代理，不假设保证金率（保证金数据行情里拿不到）
+- 期现背离 ret / iv_chg：期货收盘日涨跌幅(%) 与 ATM IV 日变化（vol 点），
+  各自 60 日滚动 z-score（z_ret / z_iv），供前端叠在同一对称刻度上分四象限；
+  ret_pct / iv_pct 是两者在近 60 个有效值中的分位（0~1），悬停面板显示用；
+  atm_iv 是 IV 绝对水平（小数），前端单独刻度叠画在图上看当前 IV 贵不贵
 - Gamma 场景、Vega 直接用转换脚本写好的标量
 - 多头/空头噪音（lookback 日 Σ 毛刺 / ΣATR）
 
@@ -38,6 +42,7 @@ _EMPTY_KEYS = (
     "gex", "gex_norm", "skew", "skew_delta", "oi_net", "vr", "iv",
     "fut_vol", "fut_oi", "atr", "tr", "mp_conf", "hdg", "dex",
     "vanna", "charm", "gflow", "gexp", "exv", "liqp", "gam", "veg",
+    "ret", "iv_chg", "z_ret", "z_iv", "ret_pct", "iv_pct", "atm_iv",
     "noise_l", "noise_s",
 )
 
@@ -62,7 +67,7 @@ def _trim(value: float) -> float:
 
 def _calc_row(row: dict, prev_skew: float | None, prev_atr: float | None,
               prev_close: float | None, prev_fut_oi: float | None,
-              band: float, atr_period: int) -> dict:
+              prev_atm_iv: float | None, band: float, atr_period: int) -> dict:
     """计算单日附图数值；行内字段约定见类文档。"""
     point: dict = {"d": row.get("d")}
     point.update({key: 0.0 for key in _EMPTY_KEYS})
@@ -102,6 +107,15 @@ def _calc_row(row: dict, prev_skew: float | None, prev_atr: float | None,
         oi_drop = max(0.0, prev_fut_oi - point["fut_oi"]) / prev_fut_oi * 100
         ret = (close - prev_close) / prev_close * 100
         point["liqp"] = oi_drop * ret
+
+    # 期现背离原始值：期货收盘日涨跌幅(%)、ATM IV 日变化(vol 点)；
+    # 旧数据没有 settle 时统一用收盘价，缺失记 0 由前端 zeroGap 断开
+    if close > 0 and prev_close and prev_close > 0:
+        point["ret"] = (close - prev_close) / prev_close * 100
+    atm_iv = _num(row.get("atm_iv"))
+    point["atm_iv"] = atm_iv
+    if atm_iv > 0 and prev_atm_iv and prev_atm_iv > 0:
+        point["iv_chg"] = (atm_iv - prev_atm_iv) * 100
 
     # 真实波幅与 Wilder ATR
     tr = high - low if prev_close is None else max(
@@ -225,6 +239,40 @@ def _month_gamma(row: dict, low: float, high: float, spot: float) -> tuple[float
     return total, week
 
 
+def _fill_rolling_z(points: list[dict], source: str, target: str,
+                    window: int = 60, min_samples: int = 20) -> None:
+    """滚动 window 日 z-score；0 视为缺失跳过，样本不足时记 0。"""
+    values: list[float] = []
+    for point in points:
+        value = point[source]
+        if value != 0:
+            values.append(value)
+        if len(values) > window:
+            values.pop(0)
+        if value == 0 or len(values) < min_samples:
+            continue
+        mean = sum(values) / len(values)
+        var = sum((v - mean) ** 2 for v in values) / len(values)
+        if var > 1e-12:
+            # 极端值会把共用刻度压扁，截断到 ±4
+            point[target] = max(-4.0, min(4.0, (value - mean) / math.sqrt(var)))
+
+
+def _fill_rolling_pct(points: list[dict], source: str, target: str,
+                      window: int = 60, min_samples: int = 20) -> None:
+    """当前值在过去 window 个有效值中的分位（0~1）；0 视为缺失。"""
+    values: list[float] = []
+    for point in points:
+        value = point[source]
+        if value == 0:
+            continue
+        values.append(value)
+        if len(values) > window:
+            values.pop(0)
+        if len(values) >= min_samples:
+            point[target] = sum(1 for v in values if v <= value) / len(values)
+
+
 @lru_cache(maxsize=4)
 def _cached(
     symbol: str, mtime: float, band: float, atr_period: int, lookback: int
@@ -236,15 +284,20 @@ def _cached(
     prev_atr: float | None = None
     prev_close: float | None = None
     prev_fut_oi: float | None = None
+    prev_atm_iv: float | None = None
     for row in rows:
         point = _calc_row(
-            row, prev_skew, prev_atr, prev_close, prev_fut_oi, band, atr_period
+            row, prev_skew, prev_atr, prev_close, prev_fut_oi,
+            prev_atm_iv, band, atr_period,
         )
         points.append(point)
         prev_skew = point["skew"]
         prev_atr = point["atr"]
         prev_close = _num(row.get("c"), prev_close or 0.0)
         prev_fut_oi = point["fut_oi"]
+        atm_iv = _num(row.get("atm_iv"))
+        if atm_iv > 0:
+            prev_atm_iv = atm_iv
 
     # 噪音：最近 lookback 天 Σmax(0, 昨收-最低) / ΣATR ×100，多空分别统计
     for index, point in enumerate(points):
@@ -261,6 +314,13 @@ def _cached(
         if atr_sum > 0:
             point["noise_l"] = low_sum / atr_sum * 100
             point["noise_s"] = high_sum / atr_sum * 100
+
+    # 期现背离：收益与 IV 变化各自标准化后共用一条对称刻度，
+    # 另算近 60 个有效值的分位供悬停显示（与统计检验的 80% 门槛对应）
+    _fill_rolling_z(points, "ret", "z_ret")
+    _fill_rolling_z(points, "iv_chg", "z_iv")
+    _fill_rolling_pct(points, "ret", "ret_pct")
+    _fill_rolling_pct(points, "iv_chg", "iv_pct")
 
     for point in points:
         for key, value in point.items():

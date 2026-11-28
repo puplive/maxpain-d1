@@ -63,6 +63,13 @@ export interface ExpiryEvent {
   last_date: string | null
 }
 
+/** 市场休市日；CN 是国内交易所休市，US 是纽交所休市（参考）。 */
+export interface HolidayEvent {
+  date: string
+  name: string
+  market: 'CN' | 'US'
+}
+
 /** 筛选下拉选项。 */
 export interface ScreenOption {
   id: string
@@ -291,6 +298,17 @@ export interface SubchartPoint {
   /** lookback 日多头/空头噪音百分比 */
   noise_l: number
   noise_s: number
+  /** 期现背离：期货收盘日涨跌幅(%) 与 ATM IV 日变化(vol 点) */
+  ret: number
+  iv_chg: number
+  /** 两者各自 60 日滚动 z-score，前端共用对称刻度 */
+  z_ret: number
+  z_iv: number
+  /** ret / iv_chg 在近 60 个有效值中的分位（0~1），悬停显示用 */
+  ret_pct: number
+  iv_pct: number
+  /** ATM IV 绝对水平（小数，0.195=19.5%，0 为缺失），单独刻度叠画 */
+  atm_iv: number
 }
 
 /** OI 分布图用的单条期权链；CZCE 没有 Delta 字段，cd/pd 为 null。 */
@@ -380,6 +398,9 @@ export const api = {
 
   /** 全部品种的期权到期日（含历史），日历页使用。 */
   expiries: () => request<ExpiryEvent[]>('/expiries'),
+
+  /** 中美市场休市日，日历页使用。 */
+  holidays: () => request<HolidayEvent[]>('/holidays'),
 
   /** 条件构建器的窗口/指标/行为选项。 */
   screenMeta: () => request<ScreenMeta>('/screen/meta'),

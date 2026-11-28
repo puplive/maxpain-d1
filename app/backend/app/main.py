@@ -14,6 +14,7 @@ from .db import Base, engine
 from .routers import (
     backtest,
     expiries,
+    holidays,
     notes,
     optimize,
     params,
@@ -43,6 +44,7 @@ app.add_middleware(
 
 app.include_router(symbols.router, prefix="/api")
 app.include_router(expiries.router, prefix="/api")
+app.include_router(holidays.router, prefix="/api")
 app.include_router(screen.router, prefix="/api")
 app.include_router(notes.router, prefix="/api")
 app.include_router(params.router, prefix="/api")

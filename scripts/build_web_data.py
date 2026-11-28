@@ -1,11 +1,14 @@
 """将 data/czce/*.json + data/dce/*.json 合并拆分成 web/data/{symbol}.json
 并生成 web/data/index.json（品种列表）、expiries.json（期权日历）、
-screen.json（看板筛选用轻量尾部数据）
+holidays.json（中美休市日历）、screen.json（看板筛选用轻量尾部数据）
 
 用法: python scripts/build_web_data.py
 """
 import json
 from pathlib import Path
+
+from intl_expiries import intl_expiries
+from market_holidays import cn_holidays, us_market_holidays
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / 'data'
@@ -149,9 +152,18 @@ def main():
                 'contract': rec.get('opt_contract'),
                 'last_date': rec['d'],
             })
+    # 国际期权参考到期日：与内盘品种对应的 CME/ICE 品种，按交易所规则推算
+    expiry_items.extend(intl_expiries())
     expiry_items.sort(key=lambda item: (item['expiry'], item['symbol']))
     (OUT_DIR / 'expiries.json').write_text(
         json.dumps({'items': expiry_items}, ensure_ascii=False)
+    )
+
+    # 中美市场休市日历：国内取 expiry_rules 的休市区间，美国按纽交所规则推算
+    holiday_items = cn_holidays() + us_market_holidays()
+    holiday_items.sort(key=lambda item: (item['date'], item['market']))
+    (OUT_DIR / 'holidays.json').write_text(
+        json.dumps({'items': holiday_items}, ensure_ascii=False)
     )
 
     # 看板筛选用轻量尾部数据：整份品种文件含 oc_chain，全量解析太慢
@@ -167,7 +179,10 @@ def main():
     )
 
     total = sum(len(pool[sym]) for sym in symbols)
-    print(f'✅ {len(symbols)} 品种, {total} 条, {len(expiry_items)} 个到期日 → {OUT_DIR}/')
+    print(
+        f'✅ {len(symbols)} 品种, {total} 条, {len(expiry_items)} 个到期日, '
+        f'{len(holiday_items)} 个休市日 → {OUT_DIR}/'
+    )
 
 
 if __name__ == '__main__':

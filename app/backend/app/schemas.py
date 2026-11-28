@@ -58,6 +58,14 @@ class ExpiryEvent(BaseModel):
     last_date: str | None = None
 
 
+class HolidayEvent(BaseModel):
+    """市场休市日；market=CN 为国内交易所休市，US 为纽交所休市（参考）。"""
+
+    date: str
+    name: str
+    market: str
+
+
 class ScreenOption(BaseModel):
     """筛选元信息里的下拉选项。"""
 
