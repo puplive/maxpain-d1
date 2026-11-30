@@ -34,9 +34,11 @@ interface UiCondition {
   window: number
   left: string
   behavior: string
-  targetKind: 'indicator' | 'value'
+  targetKind: 'indicator' | 'value' | 'percentile'
   targetId: string
   targetValue: number | null
+  /** 分位目标的回看窗口（交易日） */
+  targetWindow: number
   aggregate: 'any' | 'last' | 'all'
 }
 
@@ -70,10 +72,15 @@ function normalizeCondition(raw: unknown): UiCondition | null {
     window: item.window,
     left: item.left,
     behavior: item.behavior,
-    targetKind: item.targetKind === 'value' ? 'value' : 'indicator',
+    targetKind:
+      item.targetKind === 'value' || item.targetKind === 'percentile'
+        ? item.targetKind
+        : 'indicator',
     targetId: typeof item.targetId === 'string' ? item.targetId : 'gpk',
     targetValue:
       typeof item.targetValue === 'number' ? item.targetValue : null,
+    targetWindow:
+      typeof item.targetWindow === 'number' ? item.targetWindow : 60,
     aggregate:
       item.aggregate === 'last' || item.aggregate === 'all'
         ? item.aggregate
@@ -204,7 +211,26 @@ const combineOptions = [
 const targetKindOptions = [
   { label: '对比指标', value: 'indicator' },
   { label: '固定值', value: 'value' },
+  { label: '分位阈值', value: 'percentile' },
 ]
+
+// 分位目标可选的回看窗口，来自后端 screen/meta
+const pctlWindowOptions = computed(() =>
+  (meta.value?.pctl_windows ?? [20, 60, 120]).map((days) => ({
+    label: `近${days}日`,
+    value: days,
+  })),
+)
+
+/** 价格区间没有分位口径，只有单值指标能选分位阈值。 */
+function targetKindOptionsFor(cond: UiCondition) {
+  const kind =
+    meta.value?.indicators.find((item) => item.id === cond.left)?.kind ??
+    'value'
+  return kind === 'range'
+    ? targetKindOptions.filter((option) => option.value !== 'percentile')
+    : targetKindOptions
+}
 
 /** 行为选项随左指标类型变化（价格区间 / 单值指标）。 */
 function behaviorOptions(left: string) {
@@ -223,6 +249,7 @@ function defaultCondition(): UiCondition {
     targetKind: 'indicator',
     targetId: 'gpk',
     targetValue: null,
+    targetWindow: 60,
     aggregate: 'any',
   }
 }
@@ -239,7 +266,7 @@ function clearConditions() {
   conditions.value = []
 }
 
-/** 切换左指标后，如果当前行为不适用就换成该类型的第一个行为。 */
+/** 切换左指标后，如果当前行为/目标类型不适用就换成可用的第一个。 */
 function onLeftChange(cond: UiCondition) {
   const valid = behaviorOptions(cond.left).some(
     (option) => option.value === cond.behavior,
@@ -247,23 +274,44 @@ function onLeftChange(cond: UiCondition) {
   if (!valid) {
     cond.behavior = behaviorOptions(cond.left)[0]?.value ?? 'above'
   }
+  if (
+    !targetKindOptionsFor(cond).some(
+      (option) => option.value === cond.targetKind,
+    )
+  ) {
+    cond.targetKind = 'indicator'
+  }
 }
 
 function onTargetKindChange(cond: UiCondition) {
+  if (cond.targetKind === 'percentile') {
+    // 分位阈值是 0~1；从固定值切过来时旧数值（如价位）不能沿用
+    if (cond.targetValue == null || cond.targetValue > 1) {
+      cond.targetValue = 0.95
+    }
+    return
+  }
   if (cond.targetKind === 'value' && cond.targetValue == null) {
     cond.targetValue = 0
   }
 }
 
 function toCondition(cond: UiCondition): ScreenCondition {
+  const target: ScreenCondition['target'] =
+    cond.targetKind === 'percentile'
+      ? {
+          type: 'percentile',
+          value: cond.targetValue ?? 0.95,
+          window: cond.targetWindow,
+        }
+      : cond.targetKind === 'value'
+        ? { type: 'value', value: cond.targetValue ?? 0 }
+        : { type: 'indicator', value: cond.targetId }
   return {
     window: cond.window,
     left: cond.left,
     behavior: cond.behavior,
-    target:
-      cond.targetKind === 'value'
-        ? { type: 'value', value: cond.targetValue ?? 0 }
-        : { type: 'indicator', value: cond.targetId },
+    target,
     aggregate: cond.aggregate,
   }
 }
@@ -349,6 +397,16 @@ onMounted(async () => {
       api.screenMeta(),
     ])
     meta.value = screenMeta
+    // 已保存条件可能引用失效的目标类型（如价格区间 + 分位），按当前白名单修正
+    for (const cond of conditions.value) {
+      if (
+        !targetKindOptionsFor(cond).some(
+          (option) => option.value === cond.targetKind,
+        )
+      ) {
+        cond.targetKind = 'indicator'
+      }
+    }
     // 恢复上次的交易所和品种；数据里已不存在的先剔除
     const codes = new Set(
       symbols.map((item) => item.exchange).filter(Boolean),
@@ -461,12 +519,30 @@ onMounted(async () => {
       <n-select
         v-model:value="cond.targetKind"
         size="small"
-        :options="targetKindOptions"
+        :options="targetKindOptionsFor(cond)"
         style="width: 100px"
         @update:value="onTargetKindChange(cond)"
       />
+      <template v-if="cond.targetKind === 'percentile'">
+        <n-select
+          v-model:value="cond.targetWindow"
+          size="small"
+          :options="pctlWindowOptions"
+          style="width: 92px"
+        />
+        <n-input-number
+          v-model:value="cond.targetValue"
+          size="small"
+          :show-button="false"
+          :min="0"
+          :max="1"
+          :step="0.01"
+          placeholder="0.95"
+          style="width: 90px"
+        />
+      </template>
       <n-select
-        v-if="cond.targetKind === 'indicator'"
+        v-else-if="cond.targetKind === 'indicator'"
         v-model:value="cond.targetId"
         size="small"
         :options="targetOptions"

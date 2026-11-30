@@ -92,9 +92,10 @@ def load_bars(symbol: str, limit: int) -> list[dict]:
     return load_history(symbol)[-limit:]
 
 
-# 看板筛选只关心最近几根 K 线；完整品种文件含 oc_chain（几十 MB），
-# 全量解析会让首屏筛选卡住，所以由 build_web_data.py 预生成 screen.json，
-# 每个品种只保留最近 61 根日线的轻量字段（字段与 build 脚本的 SCREEN_FIELDS 一致）
+# 看板筛选只关心最近一段 K 线；完整品种文件含 oc_chain（几十 MB），
+# 全量解析会让首屏筛选卡住，所以由 build_web_data.py 预生成 screen.json。
+# 尾部长度取「条件窗口上限 + 分位窗口上限」（build 脚本 SCREEN_TAIL），
+# 除 TAIL_FIELDS 外还带净对冲 hdg（ΣΔ×OI），供筛选时现算滚动分位
 TAIL_FIELDS = (
     "d", "o", "h", "l", "c",
     "mp", "bec", "bep", "gpk", "gex",

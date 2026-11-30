@@ -97,6 +97,37 @@ SCREEN_FIELDS = (
     'oi_pcr', 'ivs', 'vr', 'atm_iv',
 )
 
+# 看板筛选支持的窗口（与后端 screener.py 的 WINDOWS 一致）
+SCREEN_WINDOWS = (1, 2, 3, 5, 10, 20)
+# 分位目标的回看窗口（与后端 screener.py 的 PCT_WINDOWS 一致）；
+# 分位由后端在筛选时对原始字段现算，这里只需保证尾部回看长度够用
+PCT_WINDOWS = (20, 60, 120)
+SCREEN_TAIL = max(SCREEN_WINDOWS) + max(PCT_WINDOWS)
+
+
+def _net_hedge(rec: dict) -> float | None:
+    """ΣΔ×OI（手，带符号）：期权链 cdw + pdw 合计；无链或无对冲当量时返回 None。"""
+    raw = rec.get('oc_chain')
+    if not raw:
+        return None
+    try:
+        chain = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(chain, list):
+        return None
+    total = 0.0
+    found = False
+    for item in chain:
+        if not isinstance(item, dict):
+            continue
+        for key in ('cdw', 'pdw'):
+            value = item.get(key)
+            if isinstance(value, (int, float)):
+                total += float(value)
+                found = True
+    return total if found else None
+
 
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -166,14 +197,20 @@ def main():
         json.dumps({'items': holiday_items}, ensure_ascii=False)
     )
 
-    # 看板筛选用轻量尾部数据：整份品种文件含 oc_chain，全量解析太慢
-    # 这里预生成最近 61 根日线（窗口上限 60 + 1，供上穿/下穿比对前一日）
+    # 看板筛选用轻量尾部数据：整份品种文件含 oc_chain，全量解析太慢。
+    # 尾部长度 = 条件窗口上限 + 分位窗口上限，保证 120 日分位能回溯；
+    # 净对冲 hdg 由 oc_chain 现算写入（ΣΔ×OI，带符号，口径同附图），
+    # 分位本身不预计算，由后端筛选时对任意单值指标现算
     screen_tail = {}
     for sym in symbols:
-        rows = sorted(pool[sym].values(), key=lambda r: r['d'])[-61:]
-        screen_tail[sym] = [
-            {key: rec.get(key) for key in SCREEN_FIELDS} for rec in rows
-        ]
+        rows = sorted(pool[sym].values(), key=lambda r: r['d'])[-SCREEN_TAIL:]
+        tail_rows = []
+        for rec in rows:
+            item = {key: rec.get(key) for key in SCREEN_FIELDS}
+            hedge = _net_hedge(rec)
+            item['hdg'] = round(hedge, 2) if hedge is not None else None
+            tail_rows.append(item)
+        screen_tail[sym] = tail_rows
     (OUT_DIR / 'screen.json').write_text(
         json.dumps(screen_tail, ensure_ascii=False, separators=(',', ':'))
     )

@@ -37,7 +37,7 @@
 │   │   ├── index.json                  # 品种列表 + 合约乘数
 │   │   ├── expiries.json               # 各品种期权到期日历 + CME/ICE 参考到期日（app 日历页用）
 │   │   ├── holidays.json               # 中美市场休市日历（app 日历页用）
-│   │   ├── screen.json                 # 各品种最近 61 根日线轻量字段（app 看板筛选用）
+│   │   ├── screen.json                 # 各品种最近 140 根日线轻量字段（含净对冲 hdg，app 看板筛选用）
 │   │   └── {symbol}.json               # 按品种拆分的全量数据
 │   ├── index.html                      # 回测页面
 │   ├── train.html                      # 模拟训练
@@ -85,12 +85,30 @@ python scripts/build_web_data.py
 2. 按品种+日期去重合并，排序后写入 `web/data/{symbol}.json`
 3. 同时生成 `web/data/index.json`（品种列表 + 合约乘数 + 名称映射）、
    `web/data/expiries.json`（各品种期权到期日历，app 日历页使用）、
-   `web/data/screen.json`（各品种最近 61 根日线的筛选字段，app 看板筛选用；
+   `web/data/screen.json`（各品种最近 140 根日线的筛选字段，app 看板筛选用；
+   140 = 条件窗口上限 20 + 分位回看上限 120。每行除轻量字段外还预计算净对冲
+   `hdg`（ΣΔ×OI，从 oc_chain 汇总，带符号），筛选时分位在尾部上现算；
    不要改回让后端解析完整品种文件，单文件含 oc_chain，逐个解析会卡死）
 4. 每个记录包含：`d, o, c, h, l, settle, mp, co, po, bec, bep, vr, ivs, gex, oc_chain, ocm, expiry, dte, oi_total, oi_pcr, oi_max_strike, vol_call, vol_put, vol_total, fut_vol, fut_oi, fut_turnover, atm_iv`
    （`settle` 是主力期货合约当日结算价，供前端按交易所口径算涨跌幅；旧数据没有该字段）
 
 > 前端所有计算（MP 趋势、止损、信号判定等）均在浏览器端完成，数据文件只提供原始指标。
+
+### 看板筛选（原子条件 + 分位目标）
+
+- 条件模型：`窗口(1/2/3/5/10/20) + 左指标 + 行为 + 目标 + 聚合(any/last/all)`，
+  多个条件按「同时满足(and) / 任一满足(or)」组合，范围限定在看板已选品种内。
+- 白名单统一在 `app/backend/app/services/screener.py`：指标（价格区间/收盘/MP/BEC/BEP/
+  Gamma峰值/GEX/OI PCR/IV偏斜/量比/ATM IV/净对冲）、行为（突破/站上/跌破/上穿/下穿）、
+  聚合方式。前端选项由 `GET /screen/meta` 驱动，加指标或行为只改注册表。
+- 目标三选一：对比指标（另一个单值指标）、固定值、分位阈值（`type=percentile`）。
+  分位目标是通用机制：任意单值指标都能用，筛选时对原始字段按近 20/60/120 日
+  （含当日、缺失跳过、样本不足 20 个该日不判断）现算滚动分位 0~1，再套
+  above/below/cross_up/cross_down；上穿 = 前一日分位 ≤ 阈值且当日 > 阈值（刚突破）。
+- 净对冲 `hdg` = ΣΔ×OI（手，带符号，与附图 hdg 同口径）。方向语义：上穿 0.95
+  = 多头对冲需求极端，下穿 0.05 = 空头极端；筛「任一方向极值」用两条条件 OR。
+- 数据侧：`screen.json` 预存 140 根尾部（20 条件窗口 + 120 分位回看）和逐日 hdg，
+  筛选时只现算分位，不预生成分位列；不要改成运行时解析完整品种文件。
 
 ### 到期日历与休市日（app 日历页）
 

@@ -89,16 +89,20 @@ class ScreenMeta(BaseModel):
     """条件构建器的全部选项。"""
 
     windows: list[int]
+    # 分位目标可选的回看窗口（交易日）
+    pctl_windows: list[int]
     aggregates: list[ScreenOption]
     indicators: list[ScreenIndicator]
     behaviors: list[ScreenBehavior]
 
 
 class ScreenTarget(BaseModel):
-    """条件目标：另一个指标，或固定数值。"""
+    """条件目标：另一个指标、固定数值，或滚动分位阈值。"""
 
-    type: Literal["indicator", "value"]
+    type: Literal["indicator", "value", "percentile"]
     value: str | float
+    # 分位目标的回看窗口（交易日）；type=percentile 时必填
+    window: int | None = None
 
 
 class ScreenCondition(BaseModel):

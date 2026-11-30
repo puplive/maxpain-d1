@@ -86,9 +86,10 @@ export interface ScreenBehavior extends ScreenOption {
   kinds: string[]
 }
 
-/** 条件构建器选项。 */
+/** 条件构建器选项；pctl_windows 是分位目标可选的回看窗口。 */
 export interface ScreenMeta {
   windows: number[]
+  pctl_windows: number[]
   aggregates: ScreenOption[]
   indicators: ScreenIndicator[]
   behaviors: ScreenBehavior[]
@@ -99,7 +100,12 @@ export interface ScreenCondition {
   window: number
   left: string
   behavior: string
-  target: { type: 'indicator' | 'value'; value: string | number }
+  /** percentile 目标的 value 是分位阈值（0~1），window 是回看窗口 */
+  target: {
+    type: 'indicator' | 'value' | 'percentile'
+    value: string | number
+    window?: number
+  }
   aggregate: 'any' | 'last' | 'all'
 }
 

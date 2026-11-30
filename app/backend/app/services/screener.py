@@ -1,7 +1,8 @@
 """看板筛选：原子条件 + 组合器。
 
-一个条件 = 窗口 + 左指标 + 行为 + 目标（指标/固定值）+ 聚合方式，
-例如「近3日 + 价格区间 + 突破过 + Gamma峰值 + 任一日」。
+一个条件 = 窗口 + 左指标 + 行为 + 目标（指标/固定值/分位阈值）+ 聚合方式，
+例如「近3日 + 价格区间 + 突破过 + Gamma峰值 + 任一日」，
+或「近3日 + 净对冲 + 上穿 + 0.95（近60日分位）+ 任一日」。
 多个条件默认 AND 叠加，也可以切换为 OR。
 指标和行为都用白名单维护，后续加行为只改这里的注册表。
 """
@@ -21,6 +22,8 @@ INDICATORS = [
     {"id": "ivs", "label": "IV偏斜", "kind": "value", "field": "ivs"},
     {"id": "vr", "label": "量比", "kind": "value", "field": "vr"},
     {"id": "atm_iv", "label": "ATM IV", "kind": "value", "field": "atm_iv"},
+    # 净对冲 ΣΔ×OI（手，带符号，口径同附图 hdg）；配合分位目标筛极值
+    {"id": "hdg", "label": "净对冲", "kind": "value", "field": "hdg"},
 ]
 _INDICATOR_MAP = {item["id"]: item for item in INDICATORS}
 
@@ -44,6 +47,11 @@ AGGREGATES = [
 
 WINDOWS = [1, 2, 3, 5, 10, 20]
 
+# 分位目标：左侧单值指标在近 N 根日线（含当日）中的分位（0~1），
+# 任意单值指标都能用；样本不足 20 个时该日不参与判断
+PCT_WINDOWS = [20, 60, 120]
+PCT_MIN_SAMPLES = 20
+
 _BEHAVIOR_VERB = {
     "break": "区间覆盖",
     "range_above": "站上",
@@ -59,6 +67,7 @@ def screen_meta() -> dict:
     """返回前端条件构建器需要的选项。"""
     return {
         "windows": WINDOWS,
+        "pctl_windows": PCT_WINDOWS,
         "aggregates": AGGREGATES,
         "indicators": [
             {key: item[key] for key in ("id", "label", "kind")}
@@ -91,6 +100,14 @@ def validate_conditions(conditions: list[dict]) -> None:
             target_ind = _INDICATOR_MAP.get(str(target["value"]))
             if target_ind is None or target_ind["kind"] != "value":
                 raise ValueError(f"invalid target indicator: {target['value']}")
+        elif target["type"] == "percentile":
+            if left["kind"] != "value":
+                raise ValueError("percentile target requires a value indicator")
+            if target.get("window") not in PCT_WINDOWS:
+                raise ValueError(f"invalid percentile window: {target.get('window')}")
+            value = target["value"]
+            if not isinstance(value, (int, float)) or not 0 <= float(value) <= 1:
+                raise ValueError("percentile threshold must be between 0 and 1")
         elif not isinstance(target["value"], (int, float)):
             raise ValueError("fixed target must be a number")
 
@@ -117,31 +134,73 @@ def _fmt(value: float) -> str:
     return text or "0"
 
 
-def _day_match(cond: dict, rows: list[dict], index: int) -> bool:
-    """判断窗口内的第 index 天是否满足条件。"""
+def _range_match(cond: dict, rows: list[dict], index: int) -> bool:
+    """价格区间在窗口内的第 index 天是否满足条件。"""
     row = rows[index]
     target = _target_of(cond, row)
     if target is None:
         return False
 
-    left = _INDICATOR_MAP[cond["left"]]
-    behavior = cond["behavior"]
-
-    if left["kind"] == "range":
-        low, high = row.get("l"), row.get("h")
-        if low is None or high is None:
-            return False
-        if behavior == "break":
-            return float(low) <= target <= float(high)
-        if behavior == "range_above":
-            return float(low) > target
-        return float(high) < target
-
-    value = row.get(left["field"])
-    if value is None:
+    low, high = row.get("l"), row.get("h")
+    if low is None or high is None:
         return False
-    value = float(value)
+    behavior = cond["behavior"]
+    if behavior == "break":
+        return float(low) <= target <= float(high)
+    if behavior == "range_above":
+        return float(low) > target
+    return float(high) < target
 
+
+def _percentile_series(
+    rows: list[dict], field: str, window: int
+) -> list[float | None]:
+    """单值指标在近 window 根日线（含当日）中的分位 0~1；缺失值跳过。"""
+    ranks: list[float | None] = [None] * len(rows)
+    for index in range(len(rows)):
+        value = rows[index].get(field)
+        if value is None:
+            continue
+        start = max(0, index - window + 1)
+        samples = [
+            float(item[field])
+            for item in rows[start:index + 1]
+            if item.get(field) is not None
+        ]
+        if len(samples) >= PCT_MIN_SAMPLES:
+            ranks[index] = sum(1 for item in samples if item <= float(value)) / len(samples)
+    return ranks
+
+
+def _value_series(
+    cond: dict, rows: list[dict]
+) -> tuple[list[float | None], list[float | None]]:
+    """左侧指标序列与目标序列；分位目标时左值换成滚动分位、目标是固定阈值。"""
+    left = _INDICATOR_MAP[cond["left"]]
+    field = left["field"]
+    target = cond["target"]
+    if target["type"] == "percentile":
+        ranks = _percentile_series(rows, field, int(target["window"]))
+        return ranks, [float(target["value"])] * len(rows)
+    values = [
+        float(row[field]) if row.get(field) is not None else None for row in rows
+    ]
+    return values, [_target_of(cond, row) for row in rows]
+
+
+def _value_match(
+    cond: dict,
+    left_values: list[float | None],
+    target_values: list[float | None],
+    index: int,
+) -> bool:
+    """单值指标在窗口内的第 index 天是否满足条件。"""
+    value = left_values[index]
+    target = target_values[index]
+    if value is None or target is None:
+        return False
+
+    behavior = cond["behavior"]
     if behavior == "above":
         return value > target
     if behavior == "below":
@@ -150,12 +209,10 @@ def _day_match(cond: dict, rows: list[dict], index: int) -> bool:
     # 上穿/下穿需要和前一交易日比较
     if index == 0:
         return False
-    prev = rows[index - 1]
-    prev_value = prev.get(left["field"])
-    prev_target = _target_of(cond, prev)
+    prev_value = left_values[index - 1]
+    prev_target = target_values[index - 1]
     if prev_value is None or prev_target is None:
         return False
-    prev_value = float(prev_value)
     if behavior == "cross_up":
         return prev_value <= prev_target and value > target
     return prev_value >= prev_target and value < target
@@ -164,9 +221,17 @@ def _day_match(cond: dict, rows: list[dict], index: int) -> bool:
 def _describe(cond: dict, rows: list[dict], index: int) -> str:
     """命中说明，例如「11-06 区间覆盖 Gamma峰值 3200」。"""
     row = rows[index]
-    target = _target_of(cond, row) or 0.0
-    target_label = _target_label(cond)
-    target_text = f"{target_label} {_fmt(target)}" if target_label else _fmt(target)
+    target = cond["target"]
+    if target["type"] == "percentile":
+        target_text = (
+            f"{_fmt(float(target['value']))}（近{int(target['window'])}日分位）"
+        )
+    else:
+        value = _target_of(cond, row) or 0.0
+        target_label = _target_label(cond)
+        target_text = (
+            f"{target_label} {_fmt(value)}" if target_label else _fmt(value)
+        )
 
     left = _INDICATOR_MAP[cond["left"]]
     verb = _BEHAVIOR_VERB[cond["behavior"]]
@@ -193,7 +258,16 @@ def _eval_condition(cond: dict, rows: list[dict]) -> str | None:
         # 从新到旧，说明里展示最近一次命中
         indices = list(reversed(indices))
 
-    hits = [index for index in indices if _day_match(cond, rows, index)]
+    left = _INDICATOR_MAP[cond["left"]]
+    if left["kind"] == "range":
+        hits = [index for index in indices if _range_match(cond, rows, index)]
+    else:
+        left_values, target_values = _value_series(cond, rows)
+        hits = [
+            index
+            for index in indices
+            if _value_match(cond, left_values, target_values, index)
+        ]
     if aggregate == "all":
         if len(hits) != len(indices):
             return None
@@ -210,9 +284,14 @@ def screen(
     symbols: list[str] | None = None,
 ) -> list[dict]:
     """在 symbols 范围内筛选（为空表示全部品种）；conditions 已通过校验。"""
-    max_window = max(int(cond["window"]) for cond in conditions)
-    # 多读一根，供上穿/下穿与前一交易日比较
-    tail = max_window + 1
+    def _need(cond: dict) -> int:
+        """条件需要的尾部长度：条件窗口 + 1 根（前一日）或 + 分位窗口。"""
+        target = cond["target"]
+        if target["type"] == "percentile":
+            return int(cond["window"]) + int(target["window"])
+        return int(cond["window"]) + 1
+
+    tail = max(_need(cond) for cond in conditions)
     scope = set(symbols or [])
 
     matched = []
