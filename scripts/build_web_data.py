@@ -58,6 +58,8 @@ SYMBOL_CFG = {
     'AG': {'name': '白银',     'exchange': 'shfe', 'mult': 15},
     'RB': {'name': '螺纹钢',   'exchange': 'shfe', 'mult': 10},
     'AL': {'name': '铝',       'exchange': 'shfe', 'mult': 5},
+    'AD': {'name': '铸造铝合金','exchange': 'shfe', 'mult': 10},
+    'OP': {'name': '胶版印刷纸','exchange': 'shfe', 'mult': 40},
     'ZN': {'name': '锌',       'exchange': 'shfe', 'mult': 5},
     'PB': {'name': '铅',       'exchange': 'shfe', 'mult': 5},
     'NI': {'name': '镍',       'exchange': 'shfe', 'mult': 1},
@@ -85,6 +87,7 @@ SYMBOL_CFG = {
     'PS': {'name': '多晶硅',   'exchange': 'gfex', 'mult': 3},
     'PD': {'name': '钯',       'exchange': 'gfex', 'mult': 1000},
     'PT': {'name': '铂',       'exchange': 'gfex', 'mult': 1000},
+    'LI': {'name': '氢氧化锂', 'exchange': 'gfex', 'mult': 1},
 }
 
 # 各品种合约乘数（跨交易所统一）

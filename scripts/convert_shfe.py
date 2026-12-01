@@ -1,5 +1,6 @@
-"""SHFE 上期所 xls/xlsx → JSON，存入 data/shfe/
-一批读完所有 xlsx, 再按品种分组处理
+"""SHFE 上期所 xls/xlsx + 每日 .dat → JSON，存入 data/shfe/
+月度 xlsx 与官网每日接口（kx{YYYYMMDD}.json）一起读入，按 合约+日期 去重
+（每日接口优先：自带官方 DELTA 和行权量），再按品种分组处理
 用法: python scripts/convert_shfe.py --date 2026
 """
 import argparse, json, os, re, sys, time
@@ -19,8 +20,8 @@ from expiry_rules import last_trading_day, trading_calendar
 from month_chain import build_month_chain, expiry_dte
 
 SHFE_PREFIX_MAP = {s: s for s in [
-    'AG','AL','AO','AU','BR','BU','CU','FU','HC','LU','NI','NR','PB',
-    'RB','RU','SC','SN','SP','SS','WR','ZN','BC',
+    'AD','AG','AL','AO','AU','BR','BU','CU','FU','HC','LU','NI','NR','OP',
+    'PB','RB','RU','SC','SN','SP','SS','WR','ZN','BC',
 ]}
 
 SHFE_MULT = {
@@ -28,7 +29,7 @@ SHFE_MULT = {
     'NI': 1, 'SN': 1, 'AU': 1000, 'AG': 15, 'RU': 10,
     'BR': 5, 'AO': 20, 'HC': 10, 'BU': 10, 'FU': 10,
     'SP': 10, 'SS': 5, 'WR': 10, 'LU': 10, 'BC': 5,
-    'SC': 1000, 'NR': 10,
+    'SC': 1000, 'NR': 10, 'AD': 10, 'OP': 40,
 }
 
 # ==== Black 76 期货期权定价（用于反推 SHFE 缺失的 IV/Delta） ====
@@ -299,17 +300,66 @@ def _read_shfe_monthly(path):
     return df
 
 
+def _read_shfe_daily(path, kind):
+    """读官网每日 .dat（JSON）→ 与月度 xlsx 相同的列名。
+
+    期货用 品种代码+交割月 拼合约（cu + 2612 → CU2612），期权直接取 INSTRUMENTID；
+    每日接口自带官方 DELTA 和行权量。返回的 DataFrame 由调用方统一做类型清洗。
+    """
+    raw = json.loads(Path(path).read_text(encoding='utf-8'))
+    report_date = str(raw.get('report_date') or '')
+    records = []
+    for r in raw.get('o_curinstrument') or []:
+        if kind == 'fut':
+            group = str(r.get('PRODUCTGROUPID') or '').strip()
+            month = str(r.get('DELIVERYMONTH') or '').strip()
+            if not (group.isalpha() and month.isdigit()):
+                continue  # 跳过「总计」行和 sc_tas 等 TAS 合约
+            records.append({
+                '合约': (group + month).upper(),
+                '交易日期': report_date,
+                '开盘价': r.get('OPENPRICE'),
+                '最高价': r.get('HIGHESTPRICE'),
+                '最低价': r.get('LOWESTPRICE'),
+                '收盘价': r.get('CLOSEPRICE'),
+                '结算价': r.get('SETTLEMENTPRICE'),
+                '成交量': r.get('VOLUME'),
+                '持仓量': r.get('OPENINTEREST'),
+                '成交金额(万元)': r.get('TURNOVER'),
+            })
+        else:
+            code = str(r.get('INSTRUMENTID') or '').strip()
+            if not code:
+                continue  # 跳过「总计」行
+            records.append({
+                '合约': code.upper(),
+                '交易日期': report_date,
+                '收盘价': r.get('CLOSEPRICE'),
+                '结算价': r.get('SETTLEMENTPRICE'),
+                '成交量': r.get('VOLUME'),
+                '持仓量': r.get('OPENINTEREST'),
+                'Delta': r.get('DELTA'),
+                '行权量': r.get('EXECVOLUME'),
+            })
+    return pd.DataFrame(records)
+
+
 def _clean_num(series):
     return pd.to_numeric(series.astype(str).str.replace(',', '').str.strip(), errors='coerce').fillna(0)
 
 
 def load_all_futures(year):
     """读所有期货 xlsx，返回 {sym: pd.DataFrame}"""
-    fut_dir = FILE_DIR / f'fu{year}'
+    fut_dir = FILE_DIR / f'fut{year}'
     all_df = []
     for f in sorted(fut_dir.rglob('*.xls*')):
         df = _read_shfe_monthly(f)
         if not df.empty and ('交易日期' in df.columns or '日期' in df.columns):
+            all_df.append(df)
+    # 每日接口 JSON（download_shfe_daily.py），补月度 xlsx 的延迟
+    for f in sorted(fut_dir.rglob('kx*_fut.json')):
+        df = _read_shfe_daily(f, 'fut')
+        if not df.empty:
             all_df.append(df)
     if not all_df: return {}
     df = pd.concat(all_df, ignore_index=True)
@@ -319,6 +369,8 @@ def load_all_futures(year):
 
     # 过滤掉期权合约（含 C/P 后缀的，如 SC2605C650）
     df = df[df['合约'].str.match(r'^[A-Z]{1,2}\d+$', na=False)]
+    # xlsx 与每日 JSON 可能覆盖同一天；JSON 后拼接，keep='last' 保证每日口径优先
+    df = df.drop_duplicates(subset=['合约', 'date'], keep='last').reset_index(drop=True)
 
     symbols = {}
     for sym, grp in df.groupby(df['合约'].str.extract(r'^([A-Z]+)', expand=False)):
@@ -335,6 +387,11 @@ def load_all_options(year):
         df = _read_shfe_monthly(f)
         if not df.empty and ('交易日期' in df.columns or '日期' in df.columns):
             all_df.append(df)
+    # 每日接口 JSON（download_shfe_daily.py），含官方 DELTA 和行权量
+    for f in sorted(opt_dir.rglob('kx*_opt.json')):
+        df = _read_shfe_daily(f, 'opt')
+        if not df.empty:
+            all_df.append(df)
     if not all_df: return {}
     df = pd.concat(all_df, ignore_index=True)
     df['date'] = pd.to_datetime((df['交易日期'] if '交易日期' in df.columns else df['日期']).astype(str)).dt.strftime('%Y-%m-%d')
@@ -346,14 +403,18 @@ def load_all_options(year):
     df = df.dropna(subset=['strike'])
     df['strike'] = df['strike'].astype(float)
 
-    for c, src in [('oi','持仓量'),('close','收盘价'),('settle','结算价'),('volume','成交量')]:
+    for c, src in [('oi','持仓量'),('close','收盘价'),('settle','结算价'),('volume','成交量'),('exv','行权量')]:
         if src in df.columns: df[c] = _clean_num(df[src])
     if 'settle' not in df.columns:
         df['settle'] = 0.0
+    if 'exv' not in df.columns:
+        df['exv'] = 0.0
 
     df['delta'] = pd.to_numeric(df.get('Delta', pd.Series([0]*len(df))), errors='coerce')
     iv_col = '隐含波动率' if '隐含波动率' in df.columns else None
     df['iv'] = pd.to_numeric(df[iv_col], errors='coerce').fillna(0) / 100 if iv_col else 0
+    # xlsx 与每日 JSON 可能覆盖同一天；JSON 后拼接，keep='last' 保证每日口径优先
+    df = df.drop_duplicates(subset=['合约', 'date'], keep='last').reset_index(drop=True)
 
     # 按品种分组
     symbols = {}
@@ -363,8 +424,8 @@ def load_all_options(year):
     return symbols
 
 
-def process_one(sym, fut, opt, mult=10):
-    """从已过滤的 fut/opt df 计算指标"""
+def process_one(sym, fut, opt, mult=10, date_filter=''):
+    """从已过滤的 fut/opt df 计算指标；date_filter 为 202606 / 20260629 时只算对应区间"""
     if fut is None or opt is None: return {}
 
     # 解析合约月份用于近月连续
@@ -399,6 +460,25 @@ def process_one(sym, fut, opt, mult=10):
             fut_nc[date] = float(front.get(close_col, 0))
 
     opt_by_date = {str(d): g for d, g in opt.groupby('date')}
+
+    # 先按 --date 过滤出要算的交易日，避免只更新一天时把全年指标全算一遍；
+    # calendar 仍用全年 fut 构建，保证 dte 的到期月交易日历完整
+    if date_filter:
+        dl = len(date_filter)
+        if dl >= 8:  # YYYYMMDD
+            date_s = f'{date_filter[:4]}-{date_filter[4:6]}-{date_filter[6:8]}'
+            if date_s not in fut_dates or date_s not in opt_by_date:
+                print(f'    {sym}: ⚠ {date_s} 无数据，跳过')
+                return {}
+            fut_dates = {date_s: fut_dates[date_s]}
+            opt_by_date = {date_s: opt_by_date[date_s]}
+        elif dl == 6:  # YYYYMM
+            ym = f'{date_filter[:4]}-{date_filter[4:6]}'
+            fut_dates = {d: v for d, v in fut_dates.items() if d.startswith(ym)}
+            opt_by_date = {d: v for d, v in opt_by_date.items() if d.startswith(ym)}
+            if not fut_dates:
+                print(f'    {sym}: ⚠ {ym} 无数据，跳过')
+                return {}
 
     calendar = _build_calendar(fut)
     result = {}
@@ -435,7 +515,10 @@ def process_one(sym, fut, opt, mult=10):
             iv_arr = _calc_iv_batch(mkt_arr, S_arr, K_arr, T_arr, _RATE, is_call)
             delta_arr = _black76_delta(S_arr, K_arr, T_arr, _RATE, iv_arr, is_call)
             o['iv'] = iv_arr
-            o['delta'] = delta_arr
+            # 每日接口的官方 DELTA 优先；xlsx 无 Delta（NaN）时用反推值
+            exch_delta = pd.to_numeric(o['delta'], errors='coerce').values
+            ok_exch = np.isfinite(exch_delta) & (np.abs(exch_delta) > 1e-6) & (np.abs(exch_delta) <= 1)
+            o['delta'] = np.where(ok_exch, exch_delta, delta_arr)
         # ---- 计算 IV/Delta 结束 ----
 
         # 一次过滤，重复用
@@ -630,7 +713,7 @@ def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     date_filter = args.date if len(args.date) > 4 else None
     target_year = int(args.date[:4]) if args.date else 0
-    all_years = sorted(set(int(d.name.replace('fu','')) for d in FILE_DIR.glob('fu*') if d.is_dir() and d.name.replace('fu','').isdigit()))
+    all_years = sorted(set(int(d.name.replace('fut','')) for d in FILE_DIR.glob('fut*') if d.is_dir() and d.name.replace('fut','').isdigit()))
     years = [y for y in all_years if not target_year or y == target_year]
 
     for year in years:
@@ -646,25 +729,12 @@ def main():
 
         output = {}
         for sym in sorted(all_syms):
-            entries = process_one(sym, fut_by_sym[sym], opt_by_sym[sym], mult=SHFE_MULT.get(sym, 10))
+            entries = process_one(sym, fut_by_sym[sym], opt_by_sym[sym],
+                                  mult=SHFE_MULT.get(sym, 10), date_filter=date_filter)
             if entries:
                 records = sorted(entries.values(), key=lambda r: r['d'])
                 output[sym] = records
                 print(f'  {sym}: {len(records)} 天')
-
-        # 按 --date 精确过滤
-        if date_filter:
-            dl = len(date_filter)
-            if dl >= 8:  # YYYYMMDD
-                ds = f'{date_filter[:4]}-{date_filter[4:6]}-{date_filter[6:8]}'
-                for sym in list(output.keys()):
-                    output[sym] = [r for r in output[sym] if r['d'] == ds]
-                    if not output[sym]: del output[sym]
-            elif dl == 6:  # YYYYMM
-                ym = f'{date_filter[:4]}-{date_filter[4:6]}'
-                for sym in list(output.keys()):
-                    output[sym] = [r for r in output[sym] if r['d'].startswith(ym)]
-                    if not output[sym]: del output[sym]
 
         if output:
             out_path = DATA_DIR / f'{year}.json'

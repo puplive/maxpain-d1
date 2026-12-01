@@ -43,18 +43,18 @@ CONFIGS = [
     { # 广期所-期货
         "name": "gfex_future",
         "base_url": "http://www.gfex.com.cn/gfex/gfexfile/history/",
-        "file_pattern": "ALLFUTURES{year}.csv",
+        "file_pattern": "ALLFUTURES{year}_CSV.zip",
         "save_dir": os.path.join(PROJECT_ROOT, "file", "gfex"),
         "frequency": "yearly",
-        "is_zip": False,
+        "is_zip": True,
     },
     { # 广期所-期权
         "name": "gfex_option",
         "base_url": "http://www.gfex.com.cn/gfex/gfexfile/history/",
-        "file_pattern": "ALLOPTIONS{year}.csv",
+        "file_pattern": "ALLOPTIONS{year}_CSV.zip",
         "save_dir": os.path.join(PROJECT_ROOT, "file", "gfex"),
         "frequency": "yearly",
-        "is_zip": False,
+        "is_zip": True,
     },
 ]
 

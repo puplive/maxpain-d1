@@ -1,5 +1,7 @@
 """GFEX 广期所 CSV → JSON，存入 data/gfex/
-读 file/gfex/ALLFUTURES{year}.csv + ALLOPTIONS{year}.csv
+读 file/gfex/ALLFUTURES{year}_CSV/*.csv + ALLOPTIONS{year}_CSV/*.csv
+（官网 zip 解压后按品种一个文件）；没有新结构时回退旧的单文件
+ALLFUTURES{year}.csv + ALLOPTIONS{year}.csv
 用法: python scripts/convert_gfex.py --date 2026
 """
 import argparse, json, os, re, sys, time
@@ -24,10 +26,11 @@ GFEX_PREFIX_MAP = {
     'PS': '多晶硅',
     'PD': '钯',
     'PT': '铂',
+    'LI': '氢氧化锂',
 }
 
-# 乘数: 工业硅5吨/手, 碳酸锂1吨/手, 多晶硅3吨/手, 钯/铂1000克/手
-GFEX_MULT = {'LC': 1, 'SI': 5, 'PS': 3, 'PD': 1000, 'PT': 1000}
+# 乘数: 工业硅5吨/手, 碳酸锂1吨/手, 多晶硅3吨/手, 钯/铂1000克/手, 氢氧化锂1吨/手
+GFEX_MULT = {'LC': 1, 'SI': 5, 'PS': 3, 'PD': 1000, 'PT': 1000, 'LI': 1}
 
 # ==== Black 76 期货期权定价（GFEX 期权无 IV 列, 用成交价反推） ====
 _RATE = 0.025
@@ -258,12 +261,25 @@ def _clean_num(series):
     return pd.to_numeric(series.astype(str).str.replace(',', '').str.strip(), errors='coerce').fillna(0)
 
 
+def _read_year_csv(kind, year):
+    """读某年原始 CSV：优先新结构 ALL{KIND}{year}_CSV/*.csv（解压后每品种一个文件），
+    没有时回退旧的单文件 ALL{KIND}{year}.csv。返回合并后的 DataFrame 或 None。"""
+    new_dir = FILE_DIR / f'ALL{kind}{year}_CSV'
+    if new_dir.is_dir():
+        paths = sorted(new_dir.glob('*.csv'))
+    else:
+        old = FILE_DIR / f'ALL{kind}{year}.csv'
+        paths = [old] if old.exists() else []
+    if not paths:
+        return None
+    return pd.concat([pd.read_csv(path, skiprows=1) for path in paths], ignore_index=True)
+
+
 def load_all_futures(year):
-    """读 ALLFUTURES{year}.csv → {sym: pd.DataFrame}"""
-    path = FILE_DIR / f'ALLFUTURES{year}.csv'
-    if not path.exists():
+    """读广期所期货年度 CSV → {sym: pd.DataFrame}"""
+    df = _read_year_csv('FUTURES', year)
+    if df is None:
         return {}
-    df = pd.read_csv(path, skiprows=1)
     df = df[df['合约代码'].astype(str).str.match(r'^[A-Za-z]+\d{4}$', na=False)].copy()
     df['date'] = pd.to_datetime(df['交易日期'].astype(str), format='%Y%m%d').dt.strftime('%Y-%m-%d')
     for c in ['开盘价','最高价','最低价','收盘价','结算价','成交量','持仓量','成交额']:
@@ -278,11 +294,10 @@ def load_all_futures(year):
 
 
 def load_all_options(year):
-    """读 ALLOPTIONS{year}.csv → {sym: pd.DataFrame}"""
-    path = FILE_DIR / f'ALLOPTIONS{year}.csv'
-    if not path.exists():
+    """读广期所期权年度 CSV → {sym: pd.DataFrame}"""
+    df = _read_year_csv('OPTIONS', year)
+    if df is None:
         return {}
-    df = pd.read_csv(path, skiprows=1)
     df['date'] = pd.to_datetime(df['交易日期'].astype(str), format='%Y%m%d').dt.strftime('%Y-%m-%d')
 
     # 解析期权: lc2602-C-100000
@@ -306,8 +321,8 @@ def load_all_options(year):
     return symbols
 
 
-def process_one(sym, fut, opt, mult=10):
-    """从已过滤的 fut/opt df 计算指标"""
+def process_one(sym, fut, opt, mult=10, date_filter=''):
+    """从已过滤的 fut/opt df 计算指标；date_filter 为 202606 / 20260629 时只算对应区间"""
     if fut is None or opt is None: return {}
 
     fut = fut.copy()
@@ -340,6 +355,25 @@ def process_one(sym, fut, opt, mult=10):
             fut_nc[date] = float(front.get(close_col, 0))
 
     opt_by_date = {str(d): g for d, g in opt.groupby('date')}
+
+    # 先按 --date 过滤出要算的交易日，避免只更新一天时把全年指标全算一遍；
+    # calendar 仍用全年 fut 构建，保证 dte 的到期月交易日历完整
+    if date_filter:
+        dl = len(date_filter)
+        if dl >= 8:  # YYYYMMDD
+            date_s = f'{date_filter[:4]}-{date_filter[4:6]}-{date_filter[6:8]}'
+            if date_s not in fut_dates or date_s not in opt_by_date:
+                print(f'    {sym}: ⚠ {date_s} 无数据，跳过')
+                return {}
+            fut_dates = {date_s: fut_dates[date_s]}
+            opt_by_date = {date_s: opt_by_date[date_s]}
+        elif dl == 6:  # YYYYMM
+            ym = f'{date_filter[:4]}-{date_filter[4:6]}'
+            fut_dates = {d: v for d, v in fut_dates.items() if d.startswith(ym)}
+            opt_by_date = {d: v for d, v in opt_by_date.items() if d.startswith(ym)}
+            if not fut_dates:
+                print(f'    {sym}: ⚠ {ym} 无数据，跳过')
+                return {}
 
     calendar = _build_calendar(fut)
     result = {}
@@ -538,9 +572,13 @@ def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     date_filter = args.date if len(args.date) > 4 else None
     target_year = int(args.date[:4]) if args.date else 0
-    all_years = sorted({int(f.name.replace('ALLFUTURES', '').replace('.csv', ''))
-                        for f in FILE_DIR.glob('ALLFUTURES*.csv')})
-    years = [y for y in all_years if not target_year or y == target_year]
+    # 年份从旧单文件（ALLFUTURES{year}.csv）或新目录（ALLFUTURES{year}_CSV）识别
+    all_years = set()
+    for path in FILE_DIR.glob('ALLFUTURES*'):
+        m = re.match(r'ALLFUTURES(\d{4})(?:\.csv|_CSV)$', path.name)
+        if m:
+            all_years.add(int(m.group(1)))
+    years = sorted(y for y in all_years if not target_year or y == target_year)
 
     for year in years:
         t0 = time.time()
@@ -555,24 +593,12 @@ def main():
 
         output = {}
         for sym in sorted(all_syms):
-            entries = process_one(sym, fut_by_sym[sym], opt_by_sym[sym], mult=GFEX_MULT.get(sym, 10))
+            entries = process_one(sym, fut_by_sym[sym], opt_by_sym[sym],
+                                  mult=GFEX_MULT.get(sym, 10), date_filter=date_filter)
             if entries:
                 records = sorted(entries.values(), key=lambda r: r['d'])
                 output[sym] = records
                 print(f'  {sym}: {len(records)} 天')
-
-        if date_filter:
-            dl = len(date_filter)
-            if dl >= 8:  # YYYYMMDD
-                ds = f'{date_filter[:4]}-{date_filter[4:6]}-{date_filter[6:8]}'
-                for sym in list(output.keys()):
-                    output[sym] = [r for r in output[sym] if r['d'] == ds]
-                    if not output[sym]: del output[sym]
-            elif dl == 6:  # YYYYMM
-                ym = f'{date_filter[:4]}-{date_filter[4:6]}'
-                for sym in list(output.keys()):
-                    output[sym] = [r for r in output[sym] if r['d'].startswith(ym)]
-                    if not output[sym]: del output[sym]
 
         if output:
             out_path = DATA_DIR / f'{year}.json'

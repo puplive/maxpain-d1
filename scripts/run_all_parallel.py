@@ -1,7 +1,9 @@
 # run_all_parallel.py
 # python run_all_parallel.py 20260824
-""" 全部数据转换 建议精确到月 防止更新不同步
-用法: python run_all_parallel.py 202608
+""" 收盘后每日更新：先补下上期所每日 .dat（月度 XLSX 延迟约一个月），
+再并行转换六所，最后构建前端数据。
+用法: python scripts/run_all_parallel.py 20261130   # 单日
+      python scripts/run_all_parallel.py 202611     # 整月
 """
 import subprocess
 import sys
@@ -17,6 +19,9 @@ date_day = sys.argv[1]
 
 print(f"📅 日期: {date_day}")
 # print(f"📅 GFEX月份: {date_month}")
+
+# 上期所每日 .dat 先落盘，convert_shfe 才能读到当天数据；非交易日接口 404 自动跳过
+subprocess.run(f"python scripts/download_shfe_daily.py --date {date_day}", shell=True)
 
 commands = [
     f"python scripts/convert_czce.py --date {date_day}",

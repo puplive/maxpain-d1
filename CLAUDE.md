@@ -206,6 +206,13 @@ GFEX 到期月交易日历未覆盖时（跨年合约、原始文件只到当月
 
 ## 数据获取流程
 
+收盘后每日更新（各所原始文件下载到 `file/` 后）一条命令：
+```bash
+python scripts/run_all_parallel.py 20261130   # 也支持整月 202611
+```
+它先补下上期所每日 .dat，再并行转换六所（各转换脚本均支持年/月/日粒度，单日只算当天），
+最后执行 `build_web_data.py`。下面分所步骤中的「构建前端数据」在整条流水线里只需跑一次。
+
 ### CZCE（郑商所）
 
 1. 去官网下载 TXT 文件到 `file/czce/`
@@ -242,7 +249,16 @@ python scripts/build_web_data.py
 
 ### SHFE（上期所）
 
-1. 去官网下载 XLSX 到 `file/shfe/`（期货 `fu2026/`，期权 `opt2026/`）
+1. 去官网下载 XLSX 到 `file/shfe/`（期货 `fut2026/`，期权 `opt2026/`）；
+   官网打包数据有约一个月延迟，最近的数据用每日接口补：
+```bash
+python scripts/download_shfe_daily.py --date 20261130   # 某天
+python scripts/download_shfe_daily.py --date 202611     # 整月工作日
+```
+   接口为 `https://www.shfe.com.cn/data/tradedata/{future,option}/dailydata/kx{YYYYMMDD}.dat`，
+   非交易日返回 404 自动跳过；URL 末尾的 `params=时间戳` 只是网页防缓存参数，可省略。
+   文件存到 `file/shfe/fut{year}/kx*_fut.json`、`opt{year}/kx*_opt.json`，
+   转换脚本与月度 XLSX 合并后按「合约+日期」去重（每日 JSON 优先）。
 2. 运行转换：
 ```bash
 python scripts/convert_shfe.py --date 2026            # 全年
@@ -253,11 +269,12 @@ python scripts/convert_shfe.py --date 20260629        # 某天
 python scripts/build_web_data.py
 ```
 
-> SHFE 的 XLSX 缺少 Delta/隐含波动率字段，由 Black-76 反推。反推输入统一用**结算价**
-> （期权结算价 + 标的期货结算价，缺失时回退收盘价），与交易所官方 Greeks 口径一致：
-> 用 CZCE/DCE 数据验证，结算价反推可复现官方 Delta 到 1% 量级（加权误差），
-> 收盘价反推则差 4~7%。所以 SHFE 的 IVS/GEX/25Δ/净对冲按结算价口径计算，但仍不如
-> 交易所直接给出的 Greeks 稳（IV 是模型反推的）。
+> SHFE 的 XLSX 缺少 Delta/隐含波动率字段，由 Black-76 反推。每日 `.dat` 自带官方
+> DELTA 和行权量（xlsx 没有），转换时有效值优先用官方 DELTA。IV 仍由结算价反推：
+> 反推输入统一用**结算价**（期权结算价 + 标的期货结算价，缺失时回退收盘价），与
+> 交易所官方 Greeks 口径一致：用 CZCE/DCE 数据验证，结算价反推可复现官方 Delta
+> 到 1% 量级（加权误差），收盘价反推则差 4~7%。所以 SHFE 的 IVS/GEX/25Δ/净对冲按
+> 结算价口径计算，但仍不如交易所直接给出的 Greeks 稳（IV 是模型反推的）。
 
 ## 部署
 

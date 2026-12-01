@@ -284,6 +284,8 @@ const SYM_CFG = {
   RU: { name: '橡胶',     mult: 10, ex: 'SHFE' },
   BR: { name: '丁二烯橡胶', mult: 5, ex: 'SHFE' },
   AO: { name: '氧化铝',   mult: 20, ex: 'SHFE' },
+  AD: { name: '铸造铝合金', mult: 10, ex: 'SHFE' },
+  OP: { name: '胶版印刷纸', mult: 40, ex: 'SHFE' },
   FU: { name: '燃料油',   mult: 10, ex: 'SHFE' },
   BU: { name: '沥青',     mult: 10, ex: 'SHFE' },
   SP: { name: '纸浆',     mult: 10, ex: 'SHFE' },
@@ -301,6 +303,7 @@ const SYM_CFG = {
   PS: { name: '多晶硅',   mult: 3, ex: 'GFEX' },
   PD: { name: '钯',       mult: 1000, ex: 'GFEX' },
   PT: { name: '铂',       mult: 1000, ex: 'GFEX' },
+  LI: { name: '氢氧化锂', mult: 1, ex: 'GFEX' },
 };
 let ALL_DATA = {};
 let SYMBOLS = [];
@@ -312,15 +315,15 @@ let ORD_NEW_PX = '';   // 新增订单默认价格(预填所选K线收盘)
 // 期权成熟品种（快速切换栏，写死）：MP 跟随价格、非长期不动的品种
 const MATURE_SYMS = ['SA', 'FG', 'TA', 'AG', 'AU', 'P', 'PS', 'SI', 'LC'];
 let defaultParams = {
-  lookback: 10,
-  minPct: 0.2,
+  lookback: 6,
+  minPct: 0.8,
   maxPos: 100,
   margin: 15,
-  beTh: 1,
-  lockPct: 50,
-  atrPeriod: 5,
-  entryAtrMult: 0.5,
-  atrMult: 0.5,
+  beTh: 1.6,
+  lockPct: 10,
+  atrPeriod: 7,
+  entryAtrMult: 0.8,
+  atrMult: 0.7,
   volFilterLow: 0,
   volFilterHigh: 100,
   volTarget: 1,
