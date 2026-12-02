@@ -275,6 +275,11 @@ python scripts/build_web_data.py
 > 交易所官方 Greeks 口径一致：用 CZCE/DCE 数据验证，结算价反推可复现官方 Delta
 > 到 1% 量级（加权误差），收盘价反推则差 4~7%。所以 SHFE 的 IVS/GEX/25Δ/净对冲按
 > 结算价口径计算，但仍不如交易所直接给出的 Greeks 稳（IV 是模型反推的）。
+>
+> 主力 K 线只从当日「成交量>0 且开/高/低/收都>0」的合约里选成交量最大者：新挂牌合约
+> 只有收盘/结算价、成交量 0（如 RU2703），不能当主力，否则会生成开盘价为 0 的 K 线；
+> 选不到就跳过该日。2020-06-17 之前的每日 `.dat` 是旧字段（`PRODUCTID` 如 `ru_f`，
+> 没有 `PRODUCTGROUPID`），转换脚本会回退解析，只认 `_f` 后缀，`sc_tas`/EFP/总计行跳过。
 
 ## 部署
 
@@ -333,6 +338,9 @@ npx wrangler d1 execute maxpain-db --remote --command "SELECT ..."
 指标说明：旧页为右下角 ? 悬浮球（`HELP_GROUPS` 内联在 `web/index.html`）；新 app 为
 `app/frontend/src/components/IndicatorHelp.vue`（Naive UI NFloatButton + NDrawer），
 挂在 `MainLayout.vue` 全站可用。新增或改色指标时同步补文案。
+
+期权上市前：没有期权数据的记录 `expiry` 为空，`mp` 可能留有历史占位值；旧页、训练页
+和新 app 回测图都按 `expiry == null` 跳过 MP 的绘制和价格轴范围（如纸浆 2025-09-10 前）。
 
 ### 回测策略核心逻辑
 

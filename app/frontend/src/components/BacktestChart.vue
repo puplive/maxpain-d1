@@ -243,7 +243,10 @@ watch(
 watch(chain, () => draw())
 watch(oiHedge, () => draw())
 
-const mpSeries = computed(() => props.bars.map((bar) => bar.mp))
+// 无期权数据的交易日（expiry 为空）不画 MP：部分品种上市前遗留了占位 mp 值
+const mpSeries = computed(() =>
+  props.bars.map((bar) => (bar.expiry == null ? null : bar.mp)),
+)
 const becSeries = computed(() => props.bars.map((bar) => bar.bec))
 const bepSeries = computed(() => props.bars.map((bar) => bar.bep))
 const stopSeries = computed(() => props.stops.map((item) => item.stop))
@@ -346,8 +349,11 @@ function draw() {
     lo = Math.min(lo, bar.l)
     hi = Math.max(hi, bar.h)
     if (show.mp) {
-      lo = Math.min(lo, bar.mp)
-      hi = Math.max(hi, bar.mp)
+      const value = bar.expiry == null ? null : bar.mp
+      if (value != null && Number.isFinite(value)) {
+        lo = Math.min(lo, value)
+        hi = Math.max(hi, value)
+      }
     }
     if (show.be) {
       for (const value of [bar.bec, bar.bep]) {
@@ -1222,7 +1228,7 @@ const hoverTrades = computed(() => {
             {{ fmt(hoverData.bar.l) }}
           </span>
         </div>
-        <div class="row">
+        <div v-if="hoverData.bar.expiry != null" class="row">
           <span class="label">MP</span>
           <span>{{ fmt(hoverData.bar.mp) }}</span>
         </div>

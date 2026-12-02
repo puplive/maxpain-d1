@@ -702,8 +702,10 @@ function drawChart() {
   let minP = Infinity, maxP = -Infinity;
   for (let i = 0; i <= revealed; i++) {
     const r = segment[i];
-    minP = Math.min(minP, r.l, r.mp, r.bec, r.bep);
-    maxP = Math.max(maxP, r.h, r.mp, r.bec, r.bep);
+    // 无期权数据的日期（expiry 为空）不把遗留 mp 算进价格轴
+    const mpVal = r.expiry != null ? r.mp : null;
+    minP = Math.min(minP, r.l, mpVal ?? Infinity, r.bec ?? Infinity, r.bep ?? Infinity);
+    maxP = Math.max(maxP, r.h, mpVal ?? -Infinity, r.bec ?? -Infinity, r.bep ?? -Infinity);
   }
   // Add padding for unrevealed area (rough estimate)
   if (revealed < n - 1) {
@@ -763,7 +765,8 @@ function drawChart() {
   let mpStarted = false;
   for (let i = 0; i <= revealed; i++) {
     const r = segment[i];
-    if (r.mp == null) continue;
+    // 没有期权数据的日期（expiry 为空）不画遗留的 MP 占位值
+    if (r.mp == null || r.expiry == null) { mpStarted = false; continue; }
     const x = toX(i), y = toY(r.mp);
     if (!mpStarted) { ctx.moveTo(x, y); mpStarted = true; } else ctx.lineTo(x, y);
   }
@@ -771,7 +774,7 @@ function drawChart() {
   ctx.globalAlpha = 1;
 
   // MP label
-  if (revealed >= 0 && segment[revealed].mp != null) {
+  if (revealed >= 0 && segment[revealed].mp != null && segment[revealed].expiry != null) {
     ctx.fillStyle = '#e8c84a';
     ctx.font = '11px sans-serif';
     ctx.textAlign = 'left';

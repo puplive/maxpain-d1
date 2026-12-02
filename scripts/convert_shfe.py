@@ -312,6 +312,12 @@ def _read_shfe_daily(path, kind):
     for r in raw.get('o_curinstrument') or []:
         if kind == 'fut':
             group = str(r.get('PRODUCTGROUPID') or '').strip()
+            if not group:
+                # 2020-06-17 之前的每日文件没有 PRODUCTGROUPID，只有 PRODUCTID
+                # （ru_f / sc_tas / ru_efp / 总计），只认 _f 结尾的期货合约
+                pid = str(r.get('PRODUCTID') or '').strip()
+                if pid.endswith('_f'):
+                    group = pid[:-2].strip()
             month = str(r.get('DELIVERYMONTH') or '').strip()
             if not (group.isalpha() and month.isdigit()):
                 continue  # 跳过「总计」行和 sc_tas 等 TAS 合约
@@ -435,20 +441,26 @@ def process_one(sym, fut, opt, mult=10, date_filter=''):
     fut_dates = {}
     fut_nc = {}
     for date, g in fut.groupby('date'):
+        # 主力只从当日有成交且 OHLC 完整的合约里选。新挂牌合约只有收盘/结算价、
+        # 成交量 0，若当日其它合约缺数据会被误选成主力，生成开盘价为 0 的 K 线
         vol_col = '成交量' if '成交量' in g.columns else None
-        if '成交量' in g.columns:
-            idx = g['成交量'].idxmax()
-        else:
-            idx = g.index[0]
-        r = g.loc[idx]
-        if r.get('收盘价', 0) > 0:
-            fut_dates[date] = {'o': float(r.get('开盘价', 0)), 'c': float(r.get('收盘价', 0)),
-                               'h': float(r.get('最高价', 0)), 'l': float(r.get('最低价', 0)),
-                               'settle': float(r.get('结算价', 0)),
-                               'fv': float(r.get('成交量', 0)),
-                               'foi': float(r.get('持仓量', 0)),
-                               'fto': float(r.get('成交金额(万元)', 0)),
-                               'fc': str(r.get('合约', ''))}
+        valid = g
+        if vol_col:
+            valid = valid[pd.to_numeric(valid[vol_col], errors='coerce') > 0]
+        for col in ('开盘价', '最高价', '最低价', '收盘价'):
+            if col in valid.columns:
+                valid = valid[pd.to_numeric(valid[col], errors='coerce') > 0]
+        if valid.empty:
+            print(f'    {sym}: ⚠ {date} 无有效主力合约（成交量>0 且 OHLC 完整），跳过')
+            continue
+        r = valid.loc[valid[vol_col].idxmax()] if vol_col else valid.iloc[0]
+        fut_dates[date] = {'o': float(r.get('开盘价', 0)), 'c': float(r.get('收盘价', 0)),
+                           'h': float(r.get('最高价', 0)), 'l': float(r.get('最低价', 0)),
+                           'settle': float(r.get('结算价', 0)),
+                           'fv': float(r.get('成交量', 0)),
+                           'foi': float(r.get('持仓量', 0)),
+                           'fto': float(r.get('成交金额(万元)', 0)),
+                           'fc': str(r.get('合约', ''))}
         # 近月连续：取成交量>0且收盘价>0中交割月最早的
         close_col = '收盘价'
         if vol_col:

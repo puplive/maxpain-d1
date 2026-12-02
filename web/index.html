@@ -3095,8 +3095,10 @@ function drawChart(data, trades, params, stopCurve, nextDirPred, openPos, eqCurv
     let minP = Infinity, maxP = -Infinity;
     for (let i = start; i < end; i++) {
       const row = data[i];
-      minP = Math.min(minP, row.l, row.mp, row.bec ?? Infinity, row.bep ?? Infinity, row.nc ?? Infinity, row.oc ?? Infinity);
-      maxP = Math.max(maxP, row.h, row.mp, row.bec ?? -Infinity, row.bep ?? -Infinity, row.nc ?? -Infinity, row.oc ?? -Infinity);
+      // 无期权数据的日期（expiry 为空）不把遗留 mp 算进价格轴
+      const mpVal = row.expiry != null ? row.mp : null;
+      minP = Math.min(minP, row.l, mpVal ?? Infinity, row.bec ?? Infinity, row.bep ?? Infinity, row.nc ?? Infinity, row.oc ?? Infinity);
+      maxP = Math.max(maxP, row.h, mpVal ?? -Infinity, row.bec ?? -Infinity, row.bep ?? -Infinity, row.nc ?? -Infinity, row.oc ?? -Infinity);
       if (showGpk && row.gpk > 0) { minP = Math.min(minP, row.gpk); maxP = Math.max(maxP, row.gpk); }
       if (showWall) {
         if (_subCWall[i] > 0) { minP = Math.min(minP, _subCWall[i]); maxP = Math.max(maxP, _subCWall[i]); }
@@ -3243,7 +3245,8 @@ function drawChart(data, trades, params, stopCurve, nextDirPred, openPos, eqCurv
     const mpBw = Math.max(state.barW, 2);
     let mpPy = null, mpPi = -9;
     for (let i = start; i < end && i < n; i++) {
-      const v = data[i].mp;
+      // 没有期权数据（expiry 为空）的日子不画遗留的 MP 占位值
+      const v = data[i].expiry != null ? data[i].mp : null;
       if (v == null) { mpPy = null; continue; }
       const x = toX(i), y = toY(v);
       ctx.beginPath(); ctx.moveTo(x - mpBw / 2, y); ctx.lineTo(x + mpBw / 2, y); ctx.stroke();
@@ -3928,10 +3931,12 @@ function drawChart(data, trades, params, stopCurve, nextDirPred, openPos, eqCurv
     }
 
     const lastVis = Math.min(end - 1, n - 1);
-    ctx.fillStyle = '#ffd93d';
-    ctx.font = '11px sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText('MP', toX(lastVis) + 4, toY(data[lastVis].mp) - 2);
+    if (data[lastVis] && data[lastVis].expiry != null) {
+      ctx.fillStyle = '#ffd93d';
+      ctx.font = '11px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('MP', toX(lastVis) + 4, toY(data[lastVis].mp) - 2);
+    }
     if (stopCurve && stopCurve.length === n && stopCurve[lastVis].stop !== null) {
       ctx.fillStyle = '#ff9f43';
       if (showGhost && stopCurve[n - 1].next != null) {
