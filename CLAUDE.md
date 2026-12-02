@@ -330,6 +330,10 @@ npx wrangler d1 execute maxpain-db --remote --command "SELECT ..."
 
 两个 HTML 页面（`web/index.html`、`web/train.html`），内联 JS，无构建工具。
 
+指标说明：旧页为右下角 ? 悬浮球（`HELP_GROUPS` 内联在 `web/index.html`）；新 app 为
+`app/frontend/src/components/IndicatorHelp.vue`（Naive UI NFloatButton + NDrawer），
+挂在 `MainLayout.vue` 全站可用。新增或改色指标时同步补文案。
+
 ### 回测策略核心逻辑
 
 - **方向判断**：21 日 MP 的 EMA 方向（非线性回归），带 threshold 缓冲

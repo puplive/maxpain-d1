@@ -16,6 +16,7 @@ import {
   NText,
   type MenuOption,
 } from 'naive-ui'
+import IndicatorHelp from '../components/IndicatorHelp.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -92,6 +93,9 @@ function onMenuSelect(key: string) {
       </n-layout-content>
     </n-layout>
   </n-layout>
+
+  <!-- 全站右下角指标说明悬浮球 -->
+  <IndicatorHelp />
 </template>
 
 <style scoped>

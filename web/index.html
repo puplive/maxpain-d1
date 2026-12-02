@@ -69,6 +69,29 @@ h1 small { font-size: 13px; color: #576574; font-weight: normal; }
 .modal-sym { padding: 6px 14px; border: 1px solid #2d3436; border-radius: 6px; background: #1a2a3a; color: #c8d6e5; font-size: 13px; cursor: pointer; transition: all .15s; white-space: nowrap; }
 .modal-sym:hover { border-color: #54a0ff; color: #54a0ff; }
 .modal-sym.active { border-color: #e8c84a; color: #e8c84a; background: #e8c84a11; }
+/* 指标说明悬浮球（右下角常驻，点开为指标解读弹层） */
+.help-fab { position: fixed; right: 18px; bottom: 18px; z-index: 1200; width: 46px; height: 46px; border-radius: 50%; border: 1px solid #3d5568; background: #152238; color: #54a0ff; font: 700 19px/1 sans-serif; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 6px 20px rgba(0,0,0,.45); transition: transform .15s, border-color .15s; }
+.help-fab:hover { transform: scale(1.08); border-color: #54a0ff; }
+.help-overlay { display: none; position: fixed; inset: 0; z-index: 1300; background: rgba(5,10,18,.7); justify-content: center; align-items: center; padding: 16px; }
+.help-overlay.open { display: flex; }
+.help-panel { background: #152238; border: 1px solid #3d5568; border-radius: 12px; width: min(680px, 94vw); max-height: 84vh; overflow-y: auto; padding: 18px 20px; box-shadow: 0 18px 48px rgba(0,0,0,.6); }
+.help-panel h3 { font-size: 16px; color: #54a0ff; margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between; }
+.help-close { cursor: pointer; color: #576574; font-size: 20px; line-height: 1; padding: 0 4px; }
+.help-close:hover { color: #ff6b6b; }
+.help-note { font-size: 11px; color: #576574; line-height: 1.6; margin-bottom: 4px; }
+.help-group { margin-top: 14px; }
+.help-group-title { font-size: 12px; color: #8395a7; padding-bottom: 4px; border-bottom: 1px solid #1a2a3a; margin-bottom: 6px; }
+.help-item { display: flex; gap: 8px; padding: 5px 0; font-size: 12px; line-height: 1.6; border-bottom: 1px dashed #1a2a3a; }
+.help-item:last-child { border-bottom: none; }
+.help-dot { flex: 0 0 8px; height: 8px; border-radius: 2px; margin-top: 6px; background: #576574; }
+.help-name { flex: 0 0 96px; color: #c8d6e5; font-weight: 600; }
+.help-desc { flex: 1; color: #8395a7; }
+@media (max-width: 600px) {
+  .help-fab { width: 40px; height: 40px; right: 12px; bottom: 12px; font-size: 17px; }
+  .help-panel { padding: 14px; }
+  .help-name { flex-basis: 76px; }
+  .help-item { font-size: 11px; }
+}
 .params { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 24px; padding: 12px 16px; background: #1a2a3a; border-radius: 8px; font-size: 12px; align-items: center; }
 .param-group { display: flex; align-items: center; gap: 4px; }
 .param-group label { color: #8395a7; white-space: nowrap; }
@@ -315,14 +338,14 @@ let ORD_NEW_PX = '';   // 新增订单默认价格(预填所选K线收盘)
 // 期权成熟品种（快速切换栏，写死）：MP 跟随价格、非长期不动的品种
 const MATURE_SYMS = ['SA', 'FG', 'TA', 'AG', 'AU', 'P', 'PS', 'SI', 'LC'];
 let defaultParams = {
-  lookback: 6,
-  minPct: 0.8,
+  lookback: 10,
+  minPct: 0.2,
   maxPos: 100,
   margin: 15,
-  beTh: 1.6,
-  lockPct: 10,
-  atrPeriod: 7,
-  entryAtrMult: 0.8,
+  beTh: 1.5,
+  lockPct: 50,
+  atrPeriod: 14,
+  entryAtrMult: 0.7,
   atrMult: 0.7,
   volFilterLow: 0,
   volFilterHigh: 100,
@@ -5745,6 +5768,96 @@ document.addEventListener('click', function(e) {
     closeSymModal();
   }
 });
+
+// ===== 指标说明悬浮球 =====
+// 右下角 ? 按钮：点开按「主图价位 / 附图指标」分组列出每个指标的颜色、口径和读法。
+// 文案为静态内容，只渲染一次；颜色值与图表绘制处保持一致。
+const HELP_GROUPS = [
+  {
+    title: '主图 · 价格与策略线',
+    items: [
+      ['#ffd93d', 'MP 痛点', '最大痛点：按行权价汇总 Call+Put 持仓，期权买方到期总损失最小的价位。价格到期前倾向向 MP 收敛，也是策略方向和止损的参考；带宽由「MP带%」控制。'],
+      ['#54a0ff', 'EMA', 'MP 的 EMA 线（周期 = Lookback）。方向判断用价格/MP 与 EMA 的偏离（带缓冲）配合窗口净变化，不单看线本身。'],
+      ['#00cec9', 'ATR带', '收盘价 ± ATR×追踪倍数 的波动带，辅助判断止损距离和波动扩张。'],
+      ['#2ecc71', '看涨BE', '近月 Call 买方按 OI 加权的总权利金被内在价值覆盖的价位（Call 整体盈亏平衡）。价格站上表示 Call 买方整体盈利。'],
+      ['#e74c3c', '看跌BE', '近月 Put 买方按 OI 加权的总权利金被内在价值覆盖的价位（Put 整体盈亏平衡）。价格跌破表示 Put 买方整体盈利。'],
+      ['#a29bfe', '近月连续', '近月合约连续拼接的价格线，用于观察连续行情和换月跳空。'],
+      ['#f368e0', '期权期货', '期权链对应的标的期货价格（指标里的 S），与主力收盘价可能不同。'],
+      ['#ff9f43', '换月', '主力/近月合约切换的换月标记。'],
+      ['#48dbfb', '收益', '回测权益曲线，按独立归一化刻度叠加；灰色虚线为初始本金。'],
+    ],
+  },
+  {
+    title: '主图 · 期权结构价位',
+    items: [
+      ['#ff6b81', 'Gamma峰值', '显示带内 Γ×OI 最集中的行权价。价格接近时对冲需求会放大短线波动，需求释放后容易回落，可作止盈/压力参考。'],
+      ['#ff8c42', 'Call Wall', 'Call Γ×OI 最大的行权价。做市商对冲空头 Call 会在上涨时卖期货，形成上方阻力；放量突破则对冲方向反转。'],
+      ['#2ecc71', 'Put Wall', 'Put Γ×OI 最大的行权价。做市商对冲空头 Put 会在下跌时买期货，形成下方支撑；跌破后买盘消失可能加速。'],
+      ['#b388ff', 'ZeroGamma', 'Γ 翻转点（GEX Flip）：在现价 ±显示带% 内扫描假设价格，重算总 Γ（Call 正 / Put 负，跨月汇总 OI，T=近月连续 dte），总 Γ 变号处为翻转点（取离现价最近）。价格在上方=稳定模式，下方=动量模式；带内同号则不画。'],
+      ['#74b9ff', 'Magnet', '带内 |Γ×OI| 加权平均行权价，理论引力中心；SHFE 无 IV 时不显示。'],
+      ['#fdcb6e', 'Pin', '带内 OI（Call+Put）最集中的行权价，持仓锚定/到期钉住的参考。'],
+      ['#5cd85a', 'Δ25', '最近月 Call Δ≈+0.25 / Put Δ≈−0.25 的行权价（绿上红下），常见对冲边界；配合 GEX 判断站上是回撤还是延续。'],
+      ['#ffffff', 'OI重心', '显示带内 OI 加权平均行权价：白=合计，青=Call，品红=Put。'],
+    ],
+  },
+  {
+    title: '附图 · 持仓与情绪',
+    items: [
+      ['#a55eea', 'GEX', '做市商 Gamma 敞口代理 = Σ Γ×OI×乘数×S²×0.01×(Call +1 / Put −1)。绿柱>0 净多 Γ（稳定器），红柱<0 净空 Γ（放大器）；紫线为归一化 GEX，用独立刻度。'],
+      ['#fdcb6e', 'OI偏度', '(Call OI − Put OI)/(Call+Put)。>0 Call 持仓占优，<0 Put 占优；持仓不代表涨跌方向，需结合期货对冲看。'],
+      ['#5cd85a', 'OI净差', 'Call 总持仓 − Put 总持仓（手）。绿柱=Call 占优，红柱=Put 占优。'],
+      ['#48dbfb', '偏度差', 'OI 偏度的日变化；>0 偏多程度增加，<0 偏空增加。'],
+      ['#ff9f43', '量比', 'Call 成交量 / Put 成交量；>1 看涨交易更活跃，<1 看跌更活跃。'],
+      ['#2ecc71', 'IV偏度', '虚值 Put IV − 虚值 Call IV；<0 Call 更贵（看涨情绪强），>0 Put 更贵（避险强）。'],
+      ['#54a0ff', '期货成交量', '标的期货成交量，验证期权信号是否有期货活跃度配合。'],
+      ['#f368e0', '期货持仓量', '标的期货持仓存量，观察资金沉淀/离场。'],
+    ],
+  },
+  {
+    title: '附图 · 波动与对冲流',
+    items: [
+      ['#00d2d3', '需对冲手数', '下方 OI 图的 Δ 加权模式（默认开）：柱高=|Δ×OI|，即该行权价对冲需买卖的期货手数；关闭时显示原始 Call/Put OI。'],
+      ['#00d2d3', '净对冲手数', '当日全月份 Σ(Δ×OI)（Call+/Put−，手）；>0 做市商净买期货，<0 净卖期货。'],
+      ['#e17055', 'DEX方向', 'Σ(Δ×OI)/ΣOI，OI 加权平均 Δ，范围 [−1,1]；>0 对冲盘偏买，<0 偏卖。'],
+      ['#b388ff', 'Vanna流', 'IV 降 1 点（0.01）时做市商净买入的期货手数（Call+/Put−）；>0 买盘推涨，<0 卖压。IV 越极端影响越大。'],
+      ['#fd79a8', 'Charm流', '时间流逝 1 天，做市商因 Δ 衰减需净买入的手数；>0 买盘，<0 卖压，临近到期影响更大。'],
+      ['#f6b93b', 'Gamma场景', '价格 ±1% 时做市商需额外买卖的手数（涨 1% 买 / 跌 1% 卖），与净对冲共用刻度。'],
+      ['#cddc39', 'Vega', '期权持仓对 IV 变动的敏感度（元/1%IV），独立刻度，按做市商净卖期权估算。'],
+      ['#e84393', 'ATR/TR', 'ATR=平均真实波幅，TR=当日真实波幅；大=波动加剧，小=盘整。'],
+      ['#00b894', 'MP置信', 'MP 行权价的持仓占比，越高说明共识越集中、价格越难偏离 MP。'],
+      ['#0f9b8e', '噪音', '近 Lookback 日下影合计（多头噪音）/上影合计（空头噪音），各自除以 ATR 合计；越高说明日内反向扫损越多。'],
+    ],
+  },
+];
+
+function renderHelp() {
+  const body = document.getElementById('helpBody');
+  if (!body || body.dataset.rendered) return;
+  body.innerHTML = HELP_GROUPS.map(function(group) {
+    return '<div class="help-group"><div class="help-group-title">' + group.title + '</div>' +
+      group.items.map(function(item) {
+        return '<div class="help-item"><span class="help-dot" style="background:' + item[0] + '"></span>' +
+          '<span class="help-name">' + item[1] + '</span><span class="help-desc">' + item[2] + '</span></div>';
+      }).join('') + '</div>';
+  }).join('');
+  body.dataset.rendered = '1';
+}
+
+function openHelp() {
+  renderHelp();
+  document.getElementById('helpOverlay').classList.add('open');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeHelp() {
+  const overlay = document.getElementById('helpOverlay');
+  if (overlay) overlay.classList.remove('open');
+  document.body.style.overflow = '';
+}
+
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape') closeHelp();
+});
 </script>
 
 <!-- 品种选择弹框 -->
@@ -5752,6 +5865,16 @@ document.addEventListener('click', function(e) {
   <div class="modal-box">
     <h3>选择品种</h3>
     <div id="symModalBody"></div>
+  </div>
+</div>
+
+<!-- 指标说明悬浮球 -->
+<button class="help-fab" id="helpFab" title="指标说明" aria-label="指标说明" onclick="openHelp()">?</button>
+<div class="help-overlay" id="helpOverlay" onclick="if(event.target===this)closeHelp()">
+  <div class="help-panel">
+    <h3>指标说明 <span class="help-close" onclick="closeHelp()" title="关闭">×</span></h3>
+    <div class="help-note">颜色与图表对应。Δ/Γ 类指标为做市商代理口径：Call 正 / Put 负；OI 不分多空，全量归给做市商，只作相对参考。</div>
+    <div id="helpBody"></div>
   </div>
 </div>
 </body>
