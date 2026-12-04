@@ -420,20 +420,18 @@ def _approx_T_fallback(ym: str, trade_date_str: str) -> float:
 
 
 def _calc_gex(opt_df, main_px, mult, fut_prices, trade_date, calendar=None):
-    """计算净 Gamma Exposure (GEX)，向量化 + 到期日缓存"""
+    """期权卖方净 Gamma Exposure (GEX)，恒为负；向量化 + 到期日缓存"""
     from datetime import datetime, date
 
     iv = pd.to_numeric(opt_df['iv'], errors='coerce')
     oi = pd.to_numeric(opt_df['oi'], errors='coerce').fillna(0)
     strike = pd.to_numeric(opt_df['strike'], errors='coerce')
-    cp = opt_df['type']
 
     valid = iv.notna() & (iv > 1e-6) & (oi > 0) & strike.notna() & (strike > 0)
     if not valid.any():
         return 0.0
 
     iv, oi, strike = iv[valid], oi[valid], strike[valid]
-    cp = cp[valid]
     codes = opt_df.loc[valid, '合约代码'].astype(str)
 
     n = len(iv)
@@ -482,8 +480,8 @@ def _calc_gex(opt_df, main_px, mult, fut_prices, trade_date, calendar=None):
     d1 = (np.log(px_arr / strike) + 0.5 * iv**2 * T_arr) / (iv * sqrt_T)
     pdf = np.exp(-0.5 * d1 * d1) / np.sqrt(2 * np.pi)
     gamma = pdf / (px_arr * iv * sqrt_T)
-    gex = gamma * oi * mult * px_arr * px_arr * 0.01
-    gex = gex * cp.map({'C': 1, 'P': -1})
+    # 期权卖方群体口径：全部 OI 视为卖方空头，卖方净 Gamma 恒为负
+    gex = -gamma * oi * mult * px_arr * px_arr * 0.01
 
     return round(float(gex.sum()), 2)
 

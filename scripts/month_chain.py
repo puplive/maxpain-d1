@@ -1,14 +1,17 @@
 """按月拆分期权轻量链（记录字段 ocm），供 T 敏感指标逐月计算再汇总。
 
 oc_chain 把各月份合约按行权价合并，后端只能统一用近月 dte 算 Gamma 类指标，
-远月会被当近月处理。这里按「交割月系列」保留各自的到期天数：
+远月会被当近月处理。这里按「交割月系列」保留各自的到期天数与标的期货价：
 
-    [{"dte": 12, "k": [[strike, co, po, civ, piv], ...]}, ...]
+    [{"dte": 12, "f": 5141.0, "k": [[strike, co, po, civ, piv], ...]}, ...]
 
+f 是该月标的期货收盘价（contango/backwardation 下各月价不同，Gamma/Vanna/Charm
+的 S 用它而不是主力价）；缺失时省略，读取方回退到记录里的主力标的价。
 只保留 OI 占比 >= min_share 的月份（最近月始终保留），按 dte 升序；
 civ/piv 缺失时为 null。旧数据没有该字段时后端回退到近月 dte 口径。
 """
 import json
+import math
 
 import pandas as pd
 
@@ -23,13 +26,14 @@ def expiry_dte(expiry, trade_date, fallback):
     return int(round(float(fallback)))
 
 
-def build_month_chain(series, strike, oi, typ, iv, dte_of, min_share=0.01):
+def build_month_chain(series, strike, oi, typ, iv, dte_of, min_share=0.01, px_of=None):
     """返回 ocm 的紧凑 JSON 字符串；没有有效持仓时返回 None。
 
     series: 月份合约系列（如 TA602 / m2601 / cu2601）
     typ:    C / P
     iv:     期权隐含波动率，可为 None（SHFE 等反推失败时）
     dte_of: 系列代码 -> 距到期自然日（精确到日历日，缺失时回退 T×365）
+    px_of:  系列代码 -> 该月标的期货收盘价（可为 None，此时不写 f）
     """
     df = pd.DataFrame({
         'ser': series,
@@ -85,7 +89,17 @@ def build_month_chain(series, strike, oi, typ, iv, dte_of, min_share=0.01):
                     piv = round(float(riv['P']), 4)
             ks.append([int(k), co, po, civ, piv])
         if ks:
-            months.append({'dte': dte, 'k': ks})
+            month = {'dte': dte}
+            # 该月标的期货收盘价；读不到时不写，读取方回退主力标的价
+            if px_of is not None:
+                try:
+                    fut_px = float(px_of(ser))
+                except (TypeError, ValueError):
+                    fut_px = 0.0
+                if math.isfinite(fut_px) and fut_px > 0:
+                    month['f'] = round(fut_px, 2)
+            month['k'] = ks
+            months.append(month)
 
     if not months:
         return None

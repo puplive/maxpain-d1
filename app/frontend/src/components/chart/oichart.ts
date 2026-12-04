@@ -3,7 +3,7 @@
  *
  * 数据来自 /backtest/{symbol}/chain?date=，只画当前悬停那天的期权链：
  * 上半区绿色柱=Call 持仓，下半区红色柱=Put 持仓；打开 Δ 对冲后柱高换成
- * |Δ×OI|，即做市商需要买卖的期货手数。叠加现价/痛点虚线、Δ 曲线和 IV 微笑。
+ * |Δ×OI|，即期权卖方需要买卖的期货手数。叠加现价/痛点虚线、Δ 曲线和 IV 微笑。
  * 面板横轴是行权价而不是日期，所以不跟主图共用 x 轴；鼠标在面板内按行权价
  * 找最近一档，显示该行权价的持仓与对冲明细。
  */
@@ -139,12 +139,12 @@ export function drawOiChart(
     const putOi = putValue(item)
     if (callOi > 0) {
       const bh = (callOi / maxOi) * (chartH / 2)
-      ctx.fillStyle = 'rgba(92,216,90,0.55)'
+      ctx.fillStyle = 'rgba(92,216,90,0.8)'
       ctx.fillRect(bx - barW / 2, midY - bh, barW, bh)
     }
     if (putOi > 0) {
       const bh = (putOi / maxOi) * (chartH / 2)
-      ctx.fillStyle = 'rgba(255,107,107,0.55)'
+      ctx.fillStyle = 'rgba(255,107,107,0.8)'
       ctx.fillRect(bx - barW / 2, midY, barW, bh)
     }
   }
@@ -175,9 +175,9 @@ export function drawOiChart(
     drawDelta('cd', -1)
     drawDelta('pd', 1)
     ctx.lineWidth = 0.8
-    ctx.strokeStyle = 'rgba(92,216,90,0.7)'
+    ctx.strokeStyle = 'rgba(92,216,90,0.85)'
     drawDelta('cd', -1)
-    ctx.strokeStyle = 'rgba(255,107,107,0.7)'
+    ctx.strokeStyle = 'rgba(255,107,107,0.85)'
     drawDelta('pd', 1)
   }
 
@@ -333,7 +333,7 @@ export function drawOiChart(
     if (item.pd != null) label += `(Δ${item.pd.toFixed(2)})`
     if (item.cdw != null || item.pdw != null) {
       const net = Math.round((item.cdw ?? 0) + (item.pdw ?? 0))
-      label += `  做市商对冲: 买${Math.round(item.cdw ?? 0).toLocaleString()}手 卖${Math.abs(Math.round(item.pdw ?? 0)).toLocaleString()}手 净${net < 0 ? '卖' : '买'}${Math.abs(net).toLocaleString()}手`
+      label += `  卖方对冲: 买${Math.round(item.cdw ?? 0).toLocaleString()}手 卖${Math.abs(Math.round(item.pdw ?? 0)).toLocaleString()}手 净${net < 0 ? '卖' : '买'}${Math.abs(net).toLocaleString()}手`
     } else {
       label += `  合计:${Math.round(item.co + item.po).toLocaleString()}`
     }

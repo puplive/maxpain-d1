@@ -190,20 +190,18 @@ _T_CACHE: dict[tuple[str, str], tuple[float, float]] = {}
 
 
 def calc_gex(opt_df, main_px, mult, fut_prices, trade_date, calendar):
-    """计算净 Gamma Exposure (GEX)，向量化 + 到期日缓存"""
+    """期权卖方净 Gamma Exposure (GEX)，恒为负；向量化 + 到期日缓存"""
     from datetime import datetime, date
 
     iv = pd.to_numeric(opt_df.get('iv', pd.Series(0)), errors='coerce')
     oi = pd.to_numeric(opt_df.get('oi', pd.Series(0)), errors='coerce').fillna(0)
     strike = pd.to_numeric(opt_df.get('strike', pd.Series(0)), errors='coerce')
-    cp = opt_df.get('type', pd.Series(''))
 
     valid = iv.notna() & (iv > 1e-6) & (oi > 0) & strike.notna() & (strike > 0)
     if not valid.any():
         return 0.0, 0.0, 0.0, 0
 
     iv, oi, strike = iv[valid], oi[valid], strike[valid]
-    cp = cp[valid]
     codes = opt_df.loc[valid, '合约'].astype(str)
 
     n = len(iv)
@@ -234,8 +232,8 @@ def calc_gex(opt_df, main_px, mult, fut_prices, trade_date, calendar):
     d1 = (np.log(px_arr / strike) + 0.5 * iv**2 * T_arr) / (iv * sqrt_T)
     pdf = np.exp(-0.5 * d1 * d1) / np.sqrt(2 * np.pi)
     gamma = pdf / (px_arr * iv * sqrt_T)
-    gex = gamma * oi * mult * px_arr * px_arr * 0.01
-    gex = gex * cp.map({'C': 1, 'P': -1})
+    # 期权卖方群体口径：全部 OI 视为卖方空头，卖方净 Gamma 恒为负
+    gex = -gamma * oi * mult * px_arr * px_arr * 0.01
     # 价格±1%时对冲手数的变化(手) / 期权持仓对IV的敏感度(元/1%IV)
     gam = gamma * oi * px_arr * 0.01
     veg = pdf * px_arr * sqrt_T * oi * mult * 0.01
@@ -494,6 +492,7 @@ def process_one(sym, fut, opt, mult=10, date_filter=''):
 
     calendar = _build_calendar(fut)
     result = {}
+    last_iv = {}  # 期权合约 → 最后一个有效 IV，供到期前 7 天反推失效时沿用
     for date, row in sorted(fut_dates.items()):
         if date not in opt_by_date: continue
         o = opt_by_date[date].copy()
@@ -525,6 +524,13 @@ def process_one(sym, fut, opt, mult=10, date_filter=''):
             T_arr = T_map_key.map(T_map).fillna(30/365).values
 
             iv_arr = _calc_iv_batch(mkt_arr, S_arr, K_arr, T_arr, _RATE, is_call)
+            # 到期前 7 天 T 被压到下限 7/365，不满足反推条件(T > 7/365) → 整段 IV 归零；
+            # 沿用该合约最后一个有效 IV，避免近月（GEX 主体）提前一周从期权链消失
+            carry = codes.map(last_iv).to_numpy(dtype=float)
+            fill = (iv_arr <= 1e-6) & (T_arr <= 7 / 365 + 1e-12) & np.isfinite(carry)
+            iv_arr = np.where(fill, carry, iv_arr)
+            ok_iv = iv_arr > 1e-6
+            last_iv.update(zip(codes[ok_iv], iv_arr[ok_iv]))
             delta_arr = _black76_delta(S_arr, K_arr, T_arr, _RATE, iv_arr, is_call)
             o['iv'] = iv_arr
             # 每日接口的官方 DELTA 优先；xlsx 无 Delta（NaN）时用反推值
@@ -662,7 +668,8 @@ def process_one(sym, fut, opt, mult=10, date_filter=''):
         ser_all = o['合约'].astype(str).str.extract(r'^([A-Z]{1,2}\d{4})[CP]', expand=False)
         ocm = build_month_chain(ser_all, o['strike'], o['oi'], o['type'], o['iv'],
                                 lambda s: expiry_dte(_shfe_expiry(calendar, s), date,
-                                                     _calc_T_shfe(s, date, calendar) * 365))
+                                                     _calc_T_shfe(s, date, calendar) * 365),
+                                px_of=lambda s: fut_close.get(s))
 
         # oc: 期权对应标的期货的收盘价（按期权持仓量最大的标的合约）
         oc_val = None

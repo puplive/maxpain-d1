@@ -1,98 +1,84 @@
 <script setup lang="ts">
 /**
- * 主框架：左侧导航 + 顶栏 + 内容区。
- * 菜单 key 和路由 name 保持一致，activeKey 直接由当前路由推导，
- * 这样刷新页面或直接访问 URL 时菜单高亮也不会错。
+ * 主框架：无边框页面 + 右缘自动隐藏导航（macOS 侧栏式）。
+ * 导航默认隐藏，鼠标移到窗口最右侧热区时滑出图标条，移开后延迟收起；
+ * 单字图标与路由 name 对应，activeKey 由当前路由推导，刷新/直达 URL 高亮不丢。
  */
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import {
-  NButton,
-  NLayout,
-  NLayoutContent,
-  NLayoutHeader,
-  NLayoutSider,
-  NMenu,
-  NText,
-  type MenuOption,
-} from 'naive-ui'
+import { NButton, NLayout, NLayoutContent } from 'naive-ui'
 import IndicatorHelp from '../components/IndicatorHelp.vue'
 
 const route = useRoute()
 const router = useRouter()
-// 左侧导航收起状态；收起后宽度归零，由顶栏按钮展开
-const collapsed = ref(false)
 
-const menuOptions: MenuOption[] = [
-  { label: '看板', key: 'dashboard' },
-  { label: '今日机会', key: 'signals' },
-  { label: '期权日历', key: 'calendar' },
-  { label: '研究笔记', key: 'notes' },
-  { label: '策略与参数', key: 'strategies' },
-  { label: '回测', key: 'backtest' },
+// 菜单 key 与路由 name 一致；窗口窄时单字图标更稳
+const navItems = [
+  { key: 'dashboard', label: '看板', mark: '看' },
+  { key: 'signals', label: '今日机会', mark: '机' },
+  { key: 'calendar', label: '期权日历', mark: '历' },
+  { key: 'notes', label: '研究笔记', mark: '记' },
+  { key: 'strategies', label: '策略与参数', mark: '参' },
+  { key: 'backtest', label: '回测', mark: '测' },
 ]
 
+// 导航显隐：热区立刻展开，移出延迟收起，避免鼠标路过时抖动
+const navOpen = ref(false)
+let hideTimer: number | undefined
+
 const activeKey = computed(() => String(route.name ?? 'dashboard'))
+
+function openNav() {
+  window.clearTimeout(hideTimer)
+  navOpen.value = true
+}
+
+function scheduleHide() {
+  window.clearTimeout(hideTimer)
+  hideTimer = window.setTimeout(() => {
+    navOpen.value = false
+  }, 260)
+}
 
 function onMenuSelect(key: string) {
   void router.push({ name: key })
 }
+
+onBeforeUnmount(() => window.clearTimeout(hideTimer))
 </script>
 
 <template>
-  <n-layout has-sider class="app-shell">
-    <n-layout-sider
-      bordered
-      :width="208"
-      :collapsed-width="0"
-      :collapsed="collapsed"
-      :native-scrollbar="false"
+  <n-layout class="app-shell">
+    <n-layout-content
+      class="app-content"
+      content-style="padding: 10px; height: 100vh; overflow: auto;"
     >
-      <div class="brand">
-        <span class="brand-mark">MP</span>
-        <div class="brand-text">
-          <strong>MaxPain</strong>
-          <span>交易工作台</span>
-        </div>
-      </div>
-      <n-menu
-        class="app-menu"
-        :value="activeKey"
-        :options="menuOptions"
-        @update:value="onMenuSelect"
-      />
-    </n-layout-sider>
-
-    <n-layout>
-      <n-layout-header bordered class="app-header">
-        <div class="header-left">
-          <n-button
-            size="tiny"
-            quaternary
-            :title="collapsed ? '展开导航' : '收起导航'"
-            @click="collapsed = !collapsed"
-          >
-            {{ collapsed ? '»' : '«' }}
-          </n-button>
-          <div class="header-title">
-            <n-text class="title">{{ route.meta.title }}</n-text>
-            <span class="hint">{{ route.meta.subtitle }}</span>
-          </div>
-        </div>
-        <div class="header-right">
-          <span class="status-dot" />
-          <span class="hint">本地 · SQLite</span>
-        </div>
-      </n-layout-header>
-
-      <n-layout-content
-        class="app-content"
-        content-style="padding: 15px; height: calc(100vh - 57px); overflow: auto;"
-      >
-        <router-view />
-      </n-layout-content>
-    </n-layout>
+      <router-view />
+    </n-layout-content>
   </n-layout>
+
+  <!-- 窗口最右缘热区：鼠标触到右缘即弹出导航 -->
+  <div class="edge-hotzone" @mouseenter="openNav" />
+  <transition name="nav-rail">
+    <nav
+      v-if="navOpen"
+      class="nav-rail"
+      @mouseenter="openNav"
+      @mouseleave="scheduleHide"
+    >
+      <n-button
+        v-for="item in navItems"
+        :key="item.key"
+        quaternary
+        class="nav-item"
+        :class="{ active: activeKey === item.key }"
+        :title="item.label"
+        @click="onMenuSelect(item.key)"
+      >
+        {{ item.mark }}
+      </n-button>
+    </nav>
+  </transition>
 
   <!-- 全站右下角指标说明悬浮球 -->
   <IndicatorHelp />
@@ -103,85 +89,57 @@ function onMenuSelect(key: string) {
   height: 100vh;
 }
 
-.brand {
-  height: 64px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 16px;
+/* 右缘热区：只占最后几个像素，不挡内容交互 */
+.edge-hotzone {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: 5px;
+  height: 100vh;
+  z-index: 1001;
 }
 
-.brand-mark {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  display: grid;
-  place-items: center;
-  font-size: 11px;
-  font-weight: 700;
-  color: #0b0f14;
-  background: linear-gradient(135deg, #7fb0ff, #4c8dff);
-}
-
-.brand-text {
+/* 悬浮导航条：垂直居中、毛玻璃圆角，从右侧滑入 */
+.nav-rail {
+  position: fixed;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
   display: flex;
   flex-direction: column;
-  line-height: 1.25;
+  gap: 4px;
+  padding: 8px 6px;
+  border-radius: 14px;
+  background: rgba(18, 26, 34, 0.78);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  z-index: 1002;
 }
 
-.brand-text strong {
-  font-size: 14px;
-  letter-spacing: 0.3px;
-  color: #e8eef5;
+.nav-item {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 9px;
+  font-size: 13px;
+  color: #8b97a6;
 }
 
-.brand-text span {
-  font-size: 11px;
-  color: #7d8998;
+.nav-item.active {
+  color: #9cc0ff;
+  background: rgba(76, 141, 255, 0.18);
 }
 
-.app-menu {
-  padding: 4px 8px;
+.nav-rail-enter-active,
+.nav-rail-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
 }
 
-.app-header {
-  height: 56px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 24px;
-}
-
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
-.header-title {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-}
-
-.title {
-  font-size: 15px;
-  font-weight: 600;
-  color: #e8eef5;
-}
-
-.header-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #5cd85a;
-  box-shadow: 0 0 0 3px rgba(92, 216, 90, 0.12);
+.nav-rail-enter-from,
+.nav-rail-leave-to {
+  opacity: 0;
+  transform: translateY(-50%) translateX(14px);
 }
 </style>

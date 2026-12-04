@@ -17,6 +17,8 @@ export interface SubSeries {
   kind?: 'line' | 'bar'
   /** 柱状按正负着色（绿正红负） */
   sign?: boolean
+  /** 柱状叠加时的底部数值（默认 0），GEX 红绿拼接用 */
+  stack?: (point: SubchartPoint) => number
   /** 刻度方式：auto 按极值，symmetric 以 0 对称，positive 从 0 起 */
   scale?: 'auto' | 'symmetric' | 'positive'
   /** 共用刻度的标识；不填默认用 group.key */
@@ -51,24 +53,43 @@ function hand(value: number) {
 export const SUB_GROUPS: SubGroup[] = [
   {
     key: 'gex',
-    label: 'GEX',
+    label: 'GEX(C绿/P红)',
     color: '#a55eea',
-    format: (point) =>
-      `GEX ${signed(point.gex)} / 归一 ${point.gex_norm.toFixed(3)}`,
+    // 卖方净空Gamma恒为负，柱高=绝对值；柱以 50% 中线（零轴）上下居中：
+    // 红=卖出看跌(对冲为空期货)从 -|GEX|/2 向上，绿=卖出看涨(对冲为多期货)填到 +|GEX|/2；
+    // 拼接点在中线上方=卖P占比>50%，在下方=卖C占比>50%
+    format: (point) => {
+      const total = Math.abs(point.gex)
+      const call = Math.abs(point.gex_c)
+      const share = total > 0 ? Math.round((call / total) * 100) : 50
+      return `卖方净空GEX ${Math.round(total).toLocaleString('zh-CN')} · 卖C ${share}% / 卖P ${100 - share}% · 归一 ${Math.abs(point.gex_norm).toFixed(3)}`
+    },
     series: [
       {
         color: UP,
-        value: (point) => point.gex,
+        value: (point) => Math.abs(point.gex_c),
         kind: 'bar',
-        sign: true,
-        scale: 'auto',
+        alpha: 1,
+        scale: 'symmetric',
+        zeroGap: true,
+        // 绿柱底=拼接点：-|GEX|/2 + 卖P 分量，顶=+|GEX|/2
+        stack: (point) => Math.abs(point.gex_p) - Math.abs(point.gex) / 2,
+      },
+      {
+        color: DOWN,
+        value: (point) => Math.abs(point.gex_p),
+        kind: 'bar',
+        alpha: 1,
+        scale: 'symmetric',
+        // 红柱底=-|GEX|/2，顶=拼接点
+        stack: (point) => -Math.abs(point.gex) / 2,
         zeroGap: true,
       },
       {
-        color: '#a55eea',
-        value: (point) => point.gex_norm,
-        width: 0.6,
-        scale: 'auto',
+        color: '#ffffff',
+        value: (point) => Math.abs(point.gex_norm),
+        width: 1,
+        scale: 'positive',
         scaleId: 'gex_norm',
         zeroGap: true,
       },
@@ -179,7 +200,7 @@ export const SUB_GROUPS: SubGroup[] = [
         color: '#82ccdd',
         value: (point) => point.atm_iv,
         width: 1,
-        alpha: 0.55,
+        alpha: 0.75,
         scale: 'auto',
         scaleId: 'iv_level',
         zeroGap: true,
@@ -213,7 +234,7 @@ export const SUB_GROUPS: SubGroup[] = [
         color: '#54a0ff',
         value: (point) => point.fut_vol,
         kind: 'bar',
-        alpha: 0.7,
+        alpha: 0.85,
         scale: 'positive',
         scaleId: 'fut_vol',
         zeroGap: true,
@@ -244,8 +265,8 @@ export const SUB_GROUPS: SubGroup[] = [
       {
         color: '#ff9ecd',
         value: (point) => point.tr,
-        width: 0.6,
-        alpha: 0.2,
+        width: 1,
+        alpha: 0.4,
         scale: 'auto',
         scaleId: 'atr',
         zeroGap: true,
@@ -396,7 +417,7 @@ export const SUB_GROUPS: SubGroup[] = [
         color: '#d63031',
         value: (point) => point.exv,
         kind: 'bar',
-        alpha: 0.7,
+        alpha: 0.85,
         scale: 'positive',
         scaleId: 'exv',
         zeroGap: true,
@@ -497,16 +518,18 @@ export function computeScales(
         const value = series.value(point)
         if (!isValue(value)) continue
         if (series.zeroGap && value === 0) continue
+        // 叠加柱按「底 + 顶」计入刻度，避免红绿拼接被截断
+        const top = value + (series.stack ? series.stack(point) : 0)
         const current = scales.get(id)
         if (!current) {
           scales.set(id, {
-            min: value,
-            max: value,
+            min: top,
+            max: top,
             mode: series.scale ?? 'auto',
           })
         } else {
-          current.min = Math.min(current.min, value)
-          current.max = Math.max(current.max, value)
+          current.min = Math.min(current.min, top)
+          current.max = Math.max(current.max, top)
         }
       }
     }
@@ -546,7 +569,7 @@ function drawSubLine(
   ctx.save()
   ctx.beginPath()
   ctx.strokeStyle = series.color
-  ctx.lineWidth = series.width ?? 0.6
+  ctx.lineWidth = series.width ?? 1
   ctx.globalAlpha = series.alpha ?? 1
   ctx.setLineDash(series.dash ?? [])
   let started = false
@@ -583,15 +606,16 @@ function drawSubBars(
 ) {
   const barW = Math.max(1, frame.slot * 0.5)
   ctx.save()
-  ctx.globalAlpha = series.alpha ?? 0.6
-  const y0 = yAt(0)
+  ctx.globalAlpha = series.alpha ?? 0.85
   for (let i = frame.start; i < frame.end; i += 1) {
     const point = points[i]
     if (!point) continue
     const value = series.value(point)
     if (!isValue(value) || (series.zeroGap && value === 0)) continue
+    const base = series.stack ? series.stack(point) : 0
     const x = frame.xAt(i)
-    const y1 = yAt(value)
+    const y0 = yAt(base)
+    const y1 = yAt(base + value)
     ctx.fillStyle = series.sign
       ? value >= 0
         ? series.color
@@ -621,7 +645,7 @@ export function drawSubchart(
   ctx.beginPath()
   ctx.rect(frame.left, frame.top, frame.right - frame.left, height)
   ctx.clip()
-  ctx.strokeStyle = '#1c2833'
+  ctx.strokeStyle = '#22313f'
   ctx.lineWidth = 1
   for (let g = 0; g <= 4; g += 1) {
     const y = frame.top + (height * g) / 4
@@ -639,7 +663,7 @@ export function drawSubchart(
     if (zeroYs.has(y)) continue
     zeroYs.add(y)
     ctx.setLineDash([3, 3])
-    ctx.strokeStyle = 'rgba(255,255,255,0.14)'
+    ctx.strokeStyle = 'rgba(255,255,255,0.26)'
     ctx.beginPath()
     ctx.moveTo(frame.left, y)
     ctx.lineTo(frame.right, y)
@@ -652,9 +676,9 @@ export function drawSubchart(
   if (divRange) {
     const divY = yOf(divRange)
     ctx.setLineDash([2, 3])
-    ctx.strokeStyle = 'rgba(249,202,36,0.4)'
-    ctx.fillStyle = 'rgba(249,202,36,0.6)'
-    ctx.font = '9px sans-serif'
+    ctx.strokeStyle = 'rgba(249,202,36,0.5)'
+    ctx.fillStyle = 'rgba(249,202,36,0.8)'
+    ctx.font = '10px sans-serif'
     for (const value of [-0.7, 0.7]) {
       const y = divY(value)
       if (y < frame.top || y > frame.bottom) continue
@@ -679,6 +703,23 @@ export function drawSubchart(
         drawSubLine(ctx, points, series, frame, yAt)
       }
     }
+  }
+
+  // GEX 50% 中线画在柱之后，避免被不透明柱盖住；拼接点在上方=卖P 占比过半，下方=卖C 占比过半
+  const gexRange = scales.get('gex')
+  if (gexRange && gexRange.min < 0 && gexRange.max > 0) {
+    const y = Math.round(yOf(gexRange)(0))
+    ctx.setLineDash([3, 3])
+    ctx.strokeStyle = 'rgba(200,140,255,0.9)'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.moveTo(frame.left, y)
+    ctx.lineTo(frame.right, y)
+    ctx.stroke()
+    ctx.setLineDash([])
+    ctx.fillStyle = 'rgba(200,140,255,0.95)'
+    ctx.font = '10px sans-serif'
+    ctx.fillText('50%', frame.left + 4, y - 3)
   }
   ctx.restore()
 }

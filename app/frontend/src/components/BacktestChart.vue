@@ -31,6 +31,7 @@ import type {
 import {
   DERIVATIVE_GROUPS,
   drawDerivatives,
+  drawWallBand,
   expandPriceRange,
 } from './chart/derivatives'
 import { drawLineSeries, drawStepSeries, type SeriesFrame } from './chart/draw'
@@ -89,8 +90,8 @@ const COLORS = {
   bep: '#a55eea',
   stop: '#ff9f43',
   eq: '#48dbfb',
-  grid: '#1c2833',
-  axis: '#5c6b7a',
+  grid: '#22313f',
+  axis: '#8395a7',
   cross: 'rgba(255,255,255,0.35)',
 }
 
@@ -426,6 +427,11 @@ function draw() {
   // 换月高峰期色带：整段压暗 + 合约标签
   if (show.roll) {
     drawRollRegions(ctx, rollRegions.value, frame, priceTop, priceBottom, slot)
+  }
+
+  // Call/Put Wall 之间填背景色带：始终显示，Wall 开关只控制两条墙线本身
+  if (props.derivatives.length) {
+    drawWallBand(ctx, props.derivatives, frame, slot)
   }
 
   if (show.be) {
@@ -1115,18 +1121,6 @@ const signalText = computed(() => {
   return text
 })
 
-const tooltipStyle = computed<Record<string, string>>(() => {
-  // 锁定后信息栏固定到右上角，跟选中的 K 线分开，不遮挡看盘
-  if (pinned.value) return { right: '8px', top: '8px' }
-  const left = clamp(
-    mouseX.value > width.value - 320 ? mouseX.value - 300 : mouseX.value + 14,
-    4,
-    Math.max(4, width.value - 300),
-  )
-  const top = clamp(mouseY.value + 14, 6, Math.max(6, height.value - 380))
-  return { left: `${left}px`, top: `${top}px` }
-})
-
 function tradeParts(trade: BacktestTrade, day: string) {
   const dir = trade.direction === 'long' ? '多' : '空'
   const open = `${dir}开 ${fmt(trade.entry_px)} ×${trade.qty}`
@@ -1169,47 +1163,51 @@ const hoverTrades = computed(() => {
         双击复位
       </span>
     </div>
-    <div ref="wrapRef" class="chart-wrap">
-      <canvas
-        ref="canvasRef"
-        class="chart-canvas"
-        @wheel="onWheel"
-        @pointerdown="onPointerDown"
-        @pointermove="onPointerMove"
-        @pointerup="onPointerUp"
-        @pointercancel="onPointerCancel"
-        @pointerleave="onPointerLeave"
-        @dblclick="onDoubleClick"
-      />
+    <div class="chart-wrap">
+      <div ref="wrapRef" class="chart-main">
+        <canvas
+          ref="canvasRef"
+          class="chart-canvas"
+          @wheel="onWheel"
+          @pointerdown="onPointerDown"
+          @pointermove="onPointerMove"
+          @pointerup="onPointerUp"
+          @pointercancel="onPointerCancel"
+          @pointerleave="onPointerLeave"
+          @dblclick="onDoubleClick"
+        />
 
-      <!-- 附图开关铺在附图顶部：只留文字，开启时用指标颜色，关闭灰色 -->
-      <div class="sub-legend" :style="subLegendStyle">
-        <span
-          v-for="group in SUB_GROUPS"
-          :key="group.key"
-          class="sub-legend-item"
-          :class="{ off: !showSub[group.key] }"
-          :style="showSub[group.key] ? { color: group.color } : undefined"
-          @click="showSub[group.key] = !showSub[group.key]"
-        >
-          {{ group.label }}
-        </span>
+        <!-- 附图开关铺在附图顶部：只留文字，开启时用指标颜色，关闭灰色 -->
+        <div class="sub-legend" :style="subLegendStyle">
+          <span
+            v-for="group in SUB_GROUPS"
+            :key="group.key"
+            class="sub-legend-item"
+            :class="{ off: !showSub[group.key] }"
+            :style="showSub[group.key] ? { color: group.color } : undefined"
+            @click="showSub[group.key] = !showSub[group.key]"
+          >
+            {{ group.label }}
+          </span>
+        </div>
+
+        <!-- OI 分布概览与 Δ对冲开关，画在面板顶部预留行里 -->
+        <div class="oi-header" :style="oiHeaderStyle">
+          <span class="oi-title">OI分布</span>
+          <span
+            class="oi-toggle"
+            :class="{ off: !oiHedge }"
+            @click="oiHedge = !oiHedge"
+          >
+            Δ对冲
+          </span>
+          <span class="oi-summary">{{ oiSummary }}</span>
+        </div>
       </div>
 
-      <!-- OI 分布概览与 Δ对冲开关，画在面板顶部预留行里 -->
-      <div class="oi-header" :style="oiHeaderStyle">
-        <span class="oi-title">OI分布</span>
-        <span
-          class="oi-toggle"
-          :class="{ off: !oiHedge }"
-          @click="oiHedge = !oiHedge"
-        >
-          Δ对冲
-        </span>
-        <span class="oi-summary">{{ oiSummary }}</span>
-      </div>
-
-      <div v-if="hoverData" class="tooltip" :style="tooltipStyle">
+      <!-- 详情固定栏：悬停只更新内容，不跟随鼠标、不遮挡图表 -->
+      <aside class="chart-side">
+      <div v-if="hoverData" class="tooltip">
         <div class="head">{{ hoverData.bar.d }}</div>
         <div class="row">
           <span class="label">收盘</span>
@@ -1303,6 +1301,8 @@ const hoverTrades = computed(() => {
           {{ item.reason }}
         </div>
       </div>
+      <div v-else class="side-hint">悬停 K 线<br />查看详情</div>
+      </aside>
     </div>
   </div>
 </template>
@@ -1396,8 +1396,16 @@ const hoverTrades = computed(() => {
 
 .chart-wrap {
   position: relative;
+  display: flex;
+  gap: 8px;
   width: 100%;
   height: 660px;
+}
+
+.chart-main {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
   touch-action: none;
   user-select: none;
 }
@@ -1409,19 +1417,30 @@ const hoverTrades = computed(() => {
   cursor: crosshair;
 }
 
-.tooltip {
-  position: absolute;
-  z-index: 5;
-  width: 280px;
+/* 详情固定栏：始终占在图表右侧，悬停只刷新内容，不跟随鼠标、不压图 */
+.chart-side {
+  flex: 0 0 236px;
+  width: 236px;
   padding: 8px 10px;
   border: 1px solid #2d3436;
   border-radius: 6px;
   background: rgba(15, 22, 29, 0.95);
+  overflow-y: auto;
   font-size: 11px;
   line-height: 17px;
   color: #c8d6e5;
-  pointer-events: none;
   font-variant-numeric: tabular-nums;
+}
+
+.side-hint {
+  padding-top: 40px;
+  color: #576574;
+  text-align: center;
+  line-height: 1.8;
+}
+
+.tooltip {
+  width: 100%;
 }
 
 .tooltip .head {
@@ -1494,5 +1513,23 @@ const hoverTrades = computed(() => {
 
 .tooltip .trade .loss {
   color: #ff8787;
+}
+
+/* 窄屏：详情栏移到图表下方 */
+@media (max-width: 900px) {
+  .chart-wrap {
+    flex-direction: column;
+    height: auto;
+  }
+
+  .chart-main {
+    height: 560px;
+  }
+
+  .chart-side {
+    flex: none;
+    width: 100%;
+    max-height: 240px;
+  }
 }
 </style>

@@ -1,4 +1,8 @@
-"""分析 GEX 与价格走势的统计规律"""
+"""分析 GEX 与价格走势的统计规律
+
+注意: 2026-12 起 data 中的 gex 改为卖方净空 Gamma（恒为负），
+本脚本基于正负号 regime 的分析已失效，仅保留作历史参考。
+"""
 import json, sys
 from pathlib import Path
 import numpy as np

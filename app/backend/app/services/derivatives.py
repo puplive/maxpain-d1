@@ -2,7 +2,7 @@
 
 从 web/data 每行的 oc_chain / ocm 计算：
 - Gamma 类指标（Call/Put Wall、Gamma 峰值、Magnet、ZeroGamma）按月链 ocm
-  逐月用各自 dte 计算再汇总；旧数据没有 ocm 时回退近月 dte 口径
+  逐月用各自 dte 和该月标的期货价计算再汇总；旧数据没有 ocm 时回退近月 dte 口径
 - OI 类指标（Pin、OI 重心、25Δ）与 T 无关，直接用全月份汇总链 oc_chain
 - S 用期权标的期货价（缺失时回退收盘价）
 - band 是“现价 ±%”显示带宽，只影响展示，不参与策略信号
@@ -66,6 +66,14 @@ def _month_t(month: dict) -> tuple[float, float]:
     return t, math.sqrt(t)
 
 
+def _month_fwd(month: dict, fallback: float) -> float:
+    """该月标的期货价（ocm 的 f，contango 下各月不同）；缺失时回退主力价。"""
+    value = month.get("f")
+    if isinstance(value, (int, float)) and math.isfinite(value) and value > 0:
+        return float(value)
+    return fallback
+
+
 def _entry_num(value: object) -> float:
     """取有限数值；None 或非法值回退 0，调用方用 >0 过滤。"""
     if isinstance(value, (int, float)) and math.isfinite(value):
@@ -73,10 +81,11 @@ def _entry_num(value: object) -> float:
     return 0.0
 
 
-def iter_chain_entries(row: dict, chain: list, low: float, high: float):
-    """产出显示带内的 (strike, 看涨OI, 看跌OI, 看涨IV, 看跌IV, T, √T)。
+def iter_chain_entries(row: dict, chain: list, low: float, high: float, spot: float):
+    """产出显示带内的 (strike, 看涨OI, 看跌OI, 看涨IV, 看跌IV, T, √T, 该月标的价)。
 
-    有按月链 ocm 时逐月用各自的 dte；旧数据回退到行内近月 dte。
+    有按月链 ocm 时逐月用各自的 dte 和标的期货价；旧数据回退到
+    行内近月 dte 与主力标的价。
     """
     months = _load_months(row.get("ocm"))
     if months:
@@ -84,6 +93,7 @@ def iter_chain_entries(row: dict, chain: list, low: float, high: float):
             if not isinstance(month, dict):
                 continue
             t, sqrt_t = _month_t(month)
+            fwd = _month_fwd(month, spot)
             for entry in month.get("k") or []:
                 if not isinstance(entry, (list, tuple)) or len(entry) < 5:
                     continue
@@ -95,7 +105,7 @@ def iter_chain_entries(row: dict, chain: list, low: float, high: float):
                     continue
                 yield (
                     strike, _entry_num(entry[1]), _entry_num(entry[2]),
-                    _entry_num(entry[3]), _entry_num(entry[4]), t, sqrt_t,
+                    _entry_num(entry[3]), _entry_num(entry[4]), t, sqrt_t, fwd,
                 )
         return
 
@@ -113,30 +123,35 @@ def iter_chain_entries(row: dict, chain: list, low: float, high: float):
             continue
         yield (
             strike, _entry_num(item.get("co")), _entry_num(item.get("po")),
-            _entry_num(item.get("civ")), _entry_num(item.get("piv")), t, sqrt_t,
+            _entry_num(item.get("civ")), _entry_num(item.get("piv")), t, sqrt_t, spot,
         )
 
 
 def _zero_gamma(
-    calls: list[tuple[float, float, float, float, float]],
-    puts: list[tuple[float, float, float, float, float]],
+    calls: list[tuple[float, float, float, float, float, float]],
+    puts: list[tuple[float, float, float, float, float, float]],
     close: float,
     low: float,
     high: float,
+    base: float,
 ) -> float | None:
     """带内扫描总 Gamma（Call 正 / Put 负）变号处，取离现价最近的翻转点。
 
-    每条 (strike, iv, oi, T, √T) 自带期限，不同月份可以用各自的 dte。
+    每条 (strike, iv, oi, T, √T, 该月标的价) 自带期限与标的价；扫描时把
+    假设价格相对主力的变动同幅加到各月标的价上（无逐月价时两者相等）。
     """
 
     def total(spot: float) -> float:
+        move = spot - base
         acc = 0.0
-        for strike, iv, oi, t, sqrt_t in calls:
-            d1 = (math.log(spot / strike) + 0.5 * iv * iv * t) / (iv * sqrt_t)
-            acc += math.exp(-0.5 * d1 * d1) / (spot * iv * sqrt_t) * oi
-        for strike, iv, oi, t, sqrt_t in puts:
-            d1 = (math.log(spot / strike) + 0.5 * iv * iv * t) / (iv * sqrt_t)
-            acc -= math.exp(-0.5 * d1 * d1) / (spot * iv * sqrt_t) * oi
+        for strike, iv, oi, t, sqrt_t, fwd in calls:
+            s = fwd + move
+            d1 = (math.log(s / strike) + 0.5 * iv * iv * t) / (iv * sqrt_t)
+            acc += math.exp(-0.5 * d1 * d1) / (s * iv * sqrt_t) * oi
+        for strike, iv, oi, t, sqrt_t, fwd in puts:
+            s = fwd + move
+            d1 = (math.log(s / strike) + 0.5 * iv * iv * t) / (iv * sqrt_t)
+            acc -= math.exp(-0.5 * d1 * d1) / (s * iv * sqrt_t) * oi
         return acc
 
     prev_spot = low
@@ -238,19 +253,19 @@ def _calc_row(row: dict, band: float) -> dict:
     # 旧数据没有 ocm 时 iter_chain_entries 回退近月 dte
     call_gamma: dict[float, float] = {}
     put_gamma: dict[float, float] = {}
-    zg_calls: list[tuple[float, float, float, float, float]] = []
-    zg_puts: list[tuple[float, float, float, float, float]] = []
-    for strike, call_oi, put_oi, civ, piv, t, sqrt_t in iter_chain_entries(
-        row, chain, low, high
+    zg_calls: list[tuple[float, float, float, float, float, float]] = []
+    zg_puts: list[tuple[float, float, float, float, float, float]] = []
+    for strike, call_oi, put_oi, civ, piv, t, sqrt_t, fwd in iter_chain_entries(
+        row, chain, low, high, spot
     ):
         if call_oi > 0 and civ > 0:
-            gamma = _gamma_oi(strike, civ, call_oi, spot, t, sqrt_t)
+            gamma = _gamma_oi(strike, civ, call_oi, fwd, t, sqrt_t)
             call_gamma[strike] = call_gamma.get(strike, 0.0) + gamma
-            zg_calls.append((strike, civ, call_oi, t, sqrt_t))
+            zg_calls.append((strike, civ, call_oi, t, sqrt_t, fwd))
         if put_oi > 0 and piv > 0:
-            gamma = _gamma_oi(strike, piv, put_oi, spot, t, sqrt_t)
+            gamma = _gamma_oi(strike, piv, put_oi, fwd, t, sqrt_t)
             put_gamma[strike] = put_gamma.get(strike, 0.0) + gamma
-            zg_puts.append((strike, piv, put_oi, t, sqrt_t))
+            zg_puts.append((strike, piv, put_oi, t, sqrt_t, fwd))
 
     cw_strike = cw_gamma = 0.0
     for strike, gamma in call_gamma.items():
@@ -273,7 +288,7 @@ def _calc_row(row: dict, band: float) -> dict:
     point["gpk"] = round(gpk_strike, 2) if gpk_weight > 0 else None
     point["cw"] = round(cw_strike, 2) if cw_gamma > 0 else None
     point["pw"] = round(pw_strike, 2) if pw_gamma > 0 else None
-    zero_gamma = _zero_gamma(zg_calls, zg_puts, close, low, high)
+    zero_gamma = _zero_gamma(zg_calls, zg_puts, close, low, high, spot)
     point["zg"] = round(zero_gamma, 2) if zero_gamma is not None else None
     point["magnet"] = (
         round(magnet_sum / magnet_weight, 2) if magnet_weight > 0 else None

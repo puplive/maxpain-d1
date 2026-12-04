@@ -89,7 +89,8 @@ export function expandPriceRange(
   hi: number,
 ): [number, number] {
   for (const group of DERIVATIVE_GROUPS) {
-    if (!show[group.key]) continue
+    // Wall 色带始终绘制，即使 Wall 开关关闭，墙值也要参与价格轴范围
+    if (!show[group.key] && group.key !== 'wall') continue
     for (let i = start; i < end; i += 1) {
       const point = points[i]
       if (!point) continue
@@ -126,4 +127,33 @@ export function drawDerivatives(
       )
     }
   }
+}
+
+/**
+ * Call/Put Wall 之间的背景色带：逐日按阶梯口径在 cw 与 pw 之间填半透明黑，
+ * 画在 K 线和指标线之下作背景层；墙数据缺失的交易日留空。
+ */
+export function drawWallBand(
+  ctx: CanvasRenderingContext2D,
+  points: readonly DerivativePoint[],
+  frame: SeriesFrame,
+  slot: number,
+) {
+  ctx.save()
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.4)'
+  const width = Math.max(slot, 2)
+  const half = width / 2
+  for (let i = frame.start; i < frame.end; i += 1) {
+    const point = points[i]
+    if (!point) continue
+    const cw = point.cw
+    const pw = point.pw
+    if (cw == null || pw == null || !Number.isFinite(cw) || !Number.isFinite(pw)) {
+      continue
+    }
+    const top = frame.yAt(Math.max(cw, pw))
+    const bottom = frame.yAt(Math.min(cw, pw))
+    ctx.fillRect(frame.xAt(i) - half, top, width, Math.max(1, bottom - top))
+  }
+  ctx.restore()
 }

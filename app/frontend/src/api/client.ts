@@ -273,6 +273,9 @@ export interface DerivativePoint {
 export interface SubchartPoint {
   d: string
   gex: number
+  /** 卖方净空 GEX 的 Call / Put 分量（均 ≤ 0，相加等于 gex） */
+  gex_c: number
+  gex_p: number
   gex_norm: number
   /** OI 偏度 (Call-Put)/(Call+Put) 及其日变化 */
   skew: number
@@ -326,7 +329,7 @@ export interface OiChainPoint {
   /** 近月 Call/Put Delta */
   cd: number | null
   pd: number | null
-  /** Δ×OI，即做市商对冲需要买卖的期货手数 */
+  /** Δ×OI，即期权卖方对冲需要买卖的期货手数 */
   cdw: number | null
   pdw: number | null
   civ: number | null

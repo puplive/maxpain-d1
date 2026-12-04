@@ -65,7 +65,7 @@ export function drawRollRegions(
     if (start > end) continue
     const x0 = frame.xAt(start) - half
     const x1 = frame.xAt(end) + half
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.4)'
+    ctx.fillStyle = 'rgba(232, 200, 74, 0.05)'
     ctx.fillRect(x0, priceTop, x1 - x0, priceBottom - priceTop)
     if (x0 >= 8) {
       ctx.fillStyle = '#e8c84a'

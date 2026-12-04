@@ -17,7 +17,8 @@ INDICATORS = [
     {"id": "bec", "label": "BEC", "kind": "value", "field": "bec"},
     {"id": "bep", "label": "BEP", "kind": "value", "field": "bep"},
     {"id": "gpk", "label": "Gamma峰值", "kind": "value", "field": "gpk"},
-    {"id": "gex", "label": "GEX", "kind": "value", "field": "gex"},
+    # 卖方净空 Gamma 恒为负，分位越低=|GEX|越大=对冲加速力越强
+    {"id": "gex", "label": "GEX(卖方净空)", "kind": "value", "field": "gex"},
     {"id": "oi_pcr", "label": "OI PCR", "kind": "value", "field": "oi_pcr"},
     {"id": "ivs", "label": "IV偏斜", "kind": "value", "field": "ivs"},
     {"id": "vr", "label": "量比", "kind": "value", "field": "vr"},

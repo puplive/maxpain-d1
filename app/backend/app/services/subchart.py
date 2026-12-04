@@ -1,10 +1,13 @@
 """回测附图指标。
 
 逐日序列供复盘图下方附图使用，口径沿用旧 web/index.html 的 #subChart：
-- gex / 归一化 gex、OI 偏度与偏度差、OI 净差、量比、IV 偏度、期货成交量/持仓量
+- gex / 归一化 gex、OI 偏度与偏度差、OI 净差、量比、IV 偏度、期货成交量/持仓量；
+  gex_c / gex_p 是按显示带内 Γ×OI 占比把 |gex| 拆成的卖出看涨 / 卖出看跌分量
+  （两者均为负、相加等于 gex；有按月链 ocm 时逐月用各自 dte 与标的价，旧数据回退近月 dte，
+  无 IV 时退化为 OI 占比），前端红绿拼接柱用
 - ATR / TR（Wilder 平滑，周期取 atrPeriod）
 - MP 置信、净对冲（ΣΔ×OI）、DEX 方向
-- Vanna / Charm 流（只统计显示带内有 IV 的合约；有按月链 ocm 时逐月用各自 dte）
+- Vanna / Charm 流（只统计显示带内有 IV 的合约；有按月链 ocm 时逐月用各自 dte 与标的价）
 - 再平衡流量 gflow：ΣΓ×OI×S×当日 ATR 波幅，即按当日实际波动预期需要的对冲手数；
   到期周 Gamma 占比 gexp：dte≤7 的月份 Γ×OI 占全部月份比例
 - 行权量 exv：转换脚本写入的当日合计行权量（CZCE/DCE/GFEX 有，SHFE/CFFEX 为 0）
@@ -33,13 +36,14 @@ from .derivatives import (
     _SQRT_1_2PI,
     _gamma_oi,
     _load_months,
+    _month_fwd,
     _month_t,
     _normalize_band,
     iter_chain_entries,
 )
 
 _EMPTY_KEYS = (
-    "gex", "gex_norm", "skew", "skew_delta", "oi_net", "vr", "iv",
+    "gex", "gex_c", "gex_p", "gex_norm", "skew", "skew_delta", "oi_net", "vr", "iv",
     "fut_vol", "fut_oi", "atr", "tr", "mp_conf", "hdg", "dex",
     "vanna", "charm", "gflow", "gexp", "exv", "liqp", "gam", "veg",
     "ret", "iv_chg", "z_ret", "z_iv", "ret_pct", "iv_pct", "atm_iv",
@@ -129,6 +133,8 @@ def _calc_row(row: dict, prev_skew: float | None, prev_atr: float | None,
     point["atr"] = atr
 
     # 期权链：MP 置信、净对冲、DEX、Vanna、Charm
+    call_gamma = 0.0
+    put_gamma = 0.0
     raw = row.get("oc_chain")
     if raw and close > 0:
         try:
@@ -160,25 +166,27 @@ def _calc_row(row: dict, prev_skew: float | None, prev_atr: float | None,
                 contract_oi = c_oi + p_oi
                 total_oi += contract_oi
                 hedge += _num(item.get("cdw")) + _num(item.get("pdw"))
-
                 dist = abs(strike - mp)
                 if dist < best_dist:
                     best_dist = dist
                     best_oi = contract_oi
 
-            # Vanna/Charm 对 T 敏感：按月链逐月用各自 dte，旧数据回退近月 dte
+            # Vanna/Charm 与 GEX 分侧 Γ×OI 对 T 敏感：按月链逐月用各自 dte 与标的价，
+            # 旧数据（无 ocm）回退近月 dte 的聚合链
             vanna = 0.0
             charm = 0.0
-            for strike, c_oi, p_oi, civ, piv, t, sqrt_t in iter_chain_entries(
-                row, chain, low_band, high_band
+            for strike, c_oi, p_oi, civ, piv, t, sqrt_t, fwd in iter_chain_entries(
+                row, chain, low_band, high_band, spot
             ):
                 if c_oi > 0 and civ > 0:
-                    d1 = (math.log(spot / strike) + 0.5 * civ * civ * t) / (civ * sqrt_t)
+                    call_gamma += _gamma_oi(strike, civ, c_oi, fwd, t, sqrt_t)
+                    d1 = (math.log(fwd / strike) + 0.5 * civ * civ * t) / (civ * sqrt_t)
                     npdf = _SQRT_1_2PI * math.exp(-0.5 * d1 * d1)
                     vanna += -npdf * (d1 - civ * sqrt_t) / civ * c_oi
                     charm += npdf * (d1 - civ * sqrt_t) / (2 * t) * c_oi
                 if p_oi > 0 and piv > 0:
-                    d1 = (math.log(spot / strike) + 0.5 * piv * piv * t) / (piv * sqrt_t)
+                    put_gamma += _gamma_oi(strike, piv, p_oi, fwd, t, sqrt_t)
+                    d1 = (math.log(fwd / strike) + 0.5 * piv * piv * t) / (piv * sqrt_t)
                     npdf = _SQRT_1_2PI * math.exp(-0.5 * d1 * d1)
                     vanna -= -npdf * (d1 - piv * sqrt_t) / piv * p_oi
                     charm -= npdf * (d1 - piv * sqrt_t) / (2 * t) * p_oi
@@ -197,6 +205,21 @@ def _calc_row(row: dict, prev_skew: float | None, prev_atr: float | None,
             point["gflow"] = gamma_total * spot * move
             point["gexp"] = gamma_week / gamma_total * 100 if gamma_total > 0 else 0.0
 
+    # GEX 红绿拼接：按带内 Γ×OI 的 Call/Put 占比拆分 |gex|；
+    # 占比按月链 ocm 逐月用各自 dte 与标的价汇总（旧数据回退近月 dte 的聚合链），
+    # 无 IV 时退化为 OI 占比；分量均 ≤ 0，相加等于 gex
+    if gex != 0:
+        gamma_split = call_gamma + put_gamma
+        oi_split = call_oi + put_oi
+        if gamma_split > 0:
+            c_share = call_gamma / gamma_split
+        elif oi_split > 0:
+            c_share = call_oi / oi_split
+        else:
+            c_share = 0.5
+        point["gex_c"] = gex * c_share
+        point["gex_p"] = gex * (1 - c_share)
+
     return point
 
 
@@ -214,6 +237,7 @@ def _month_gamma(row: dict, low: float, high: float, spot: float) -> tuple[float
         if not isinstance(month, dict):
             continue
         t, sqrt_t = _month_t(month)
+        fwd = _month_fwd(month, spot)
         month_gamma = 0.0
         for entry in month.get("k") or []:
             if not isinstance(entry, (list, tuple)) or len(entry) < 5:
@@ -231,7 +255,7 @@ def _month_gamma(row: dict, low: float, high: float, spot: float) -> tuple[float
                 if not isinstance(oi, (int, float)) or not isinstance(iv, (int, float)):
                     continue
                 if oi > 0 and iv > 0:
-                    month_gamma += _gamma_oi(strike, float(iv), float(oi), spot, t, sqrt_t)
+                    month_gamma += _gamma_oi(strike, float(iv), float(oi), fwd, t, sqrt_t)
         total += month_gamma
         dte = month.get("dte")
         if isinstance(dte, (int, float)) and dte <= 7:
