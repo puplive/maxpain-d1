@@ -365,6 +365,20 @@ npx wrangler d1 execute maxpain-db --remote --command "SELECT ..."
 期权上市前：没有期权数据的记录 `expiry` 为空，`mp` 可能留有历史占位值；旧页、训练页
 和新 app 回测图都按 `expiry == null` 跳过 MP 的绘制和价格轴范围（如纸浆 2025-09-10 前）。
 
+### 参数优化与同步（旧页 → 新 app）
+
+参数优化仍用旧页，保存到 Worker D1 `backtest_params`（snake_case，百分比存 0~100，
+`cap_limit` 单位万元）；新 app 参数存本地 SQLite `strategy_params`（strategy=`maxpain_v5`，
+camelCase，百分比存小数）。旧页调完参后运行：
+
+```bash
+cd app/backend
+.venv/bin/python -m scripts.sync_legacy_params --overwrite
+```
+
+不带 `--overwrite` 只补本地缺失品种；旧库没有参数的品种跳过（用新默认值）。
+Worker 走 Cloudflare，urllib 请求必须带浏览器 UA，否则 403。
+
 ### 回测策略核心逻辑
 
 - **方向判断**：21 日 MP 的 EMA 方向（非线性回归），带 threshold 缓冲

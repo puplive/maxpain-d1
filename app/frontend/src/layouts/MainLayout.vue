@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
- * 主框架：无边框页面 + 右缘自动隐藏导航（macOS 侧栏式）。
- * 导航默认隐藏，鼠标移到窗口最右侧热区时滑出图标条，移开后延迟收起；
+ * 主框架：无边框页面 + 左缘自动隐藏导航（macOS 侧栏式）。
+ * 导航默认隐藏，鼠标移到窗口最左侧热区时滑出图标条，移开后延迟收起；
  * 单字图标与路由 name 对应，activeKey 由当前路由推导，刷新/直达 URL 高亮不丢。
  */
 import { computed, onBeforeUnmount, ref } from 'vue'
@@ -57,7 +57,7 @@ onBeforeUnmount(() => window.clearTimeout(hideTimer))
     </n-layout-content>
   </n-layout>
 
-  <!-- 窗口最右缘热区：鼠标触到右缘即弹出导航 -->
+  <!-- 窗口最左缘热区：鼠标触到左缘即弹出导航 -->
   <div class="edge-hotzone" @mouseenter="openNav" />
   <transition name="nav-rail">
     <nav
@@ -89,32 +89,29 @@ onBeforeUnmount(() => window.clearTimeout(hideTimer))
   height: 100vh;
 }
 
-/* 右缘热区：只占最后几个像素，不挡内容交互 */
+/* 左缘热区：只占最前几个像素，不挡内容交互 */
 .edge-hotzone {
   position: fixed;
   top: 0;
-  right: 0;
+  left: 0;
   width: 5px;
   height: 100vh;
   z-index: 1001;
 }
 
-/* 悬浮导航条：垂直居中、毛玻璃圆角，从右侧滑入 */
+/* 悬浮导航：贴左缘、占满整高的透明容器，进左缘即显示、离开即收回 */
 .nav-rail {
   position: fixed;
-  right: 10px;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 0;
+  left: 0;
+  height: 100vh;
+  width: 52px;
   display: flex;
   flex-direction: column;
+  align-items: center;
+  justify-content: center;
   gap: 4px;
-  padding: 8px 6px;
-  border-radius: 14px;
-  background: rgba(18, 26, 34, 0.78);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  background: transparent;
   z-index: 1002;
 }
 
@@ -124,7 +121,8 @@ onBeforeUnmount(() => window.clearTimeout(hideTimer))
   padding: 0;
   border-radius: 9px;
   font-size: 13px;
-  color: #8b97a6;
+  color: #cfd9e4;
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .nav-item.active {
@@ -140,6 +138,6 @@ onBeforeUnmount(() => window.clearTimeout(hideTimer))
 .nav-rail-enter-from,
 .nav-rail-leave-to {
   opacity: 0;
-  transform: translateY(-50%) translateX(14px);
+  transform: translateX(-14px);
 }
 </style>

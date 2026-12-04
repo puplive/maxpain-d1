@@ -37,11 +37,14 @@ STRATEGY = "maxpain_v5"
 
 def _fetch(symbol: str, retries: int = 3) -> dict | None:
     """读取旧库参数；接口偶发空响应，失败重试。"""
+    # Cloudflare 会拦截 urllib 默认 UA（403），伪装成浏览器
+    request = urllib.request.Request(
+        LEGACY_URL.format(symbol=symbol),
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
     for attempt in range(retries):
         try:
-            with urllib.request.urlopen(
-                LEGACY_URL.format(symbol=symbol), timeout=15
-            ) as response:
+            with urllib.request.urlopen(request, timeout=15) as response:
                 payload = json.loads(response.read().decode("utf-8"))
             return payload.get("params")
         except Exception:

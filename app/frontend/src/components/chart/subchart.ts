@@ -19,6 +19,8 @@ export interface SubSeries {
   sign?: boolean
   /** 柱状叠加时的底部数值（默认 0），GEX 红绿拼接用 */
   stack?: (point: SubchartPoint) => number
+  /** 柱宽占满整格（相邻日相接、不露背景），默认半格 */
+  wide?: boolean
   /** 刻度方式：auto 按极值，symmetric 以 0 对称，positive 从 0 起 */
   scale?: 'auto' | 'symmetric' | 'positive'
   /** 共用刻度的标识；不填默认用 group.key */
@@ -66,17 +68,19 @@ export const SUB_GROUPS: SubGroup[] = [
     },
     series: [
       {
-        color: UP,
+        // 卖C 用亮青绿、卖P 用深朱红，明度差让拼接处轮廓更清楚
+        color: '#2ed8b6',
         value: (point) => Math.abs(point.gex_c),
         kind: 'bar',
         alpha: 1,
         scale: 'symmetric',
         zeroGap: true,
+        wide: true,
         // 绿柱底=拼接点：-|GEX|/2 + 卖P 分量，顶=+|GEX|/2
         stack: (point) => Math.abs(point.gex_p) - Math.abs(point.gex) / 2,
       },
       {
-        color: DOWN,
+        color: '#c0392b',
         value: (point) => Math.abs(point.gex_p),
         kind: 'bar',
         alpha: 1,
@@ -84,6 +88,7 @@ export const SUB_GROUPS: SubGroup[] = [
         // 红柱底=-|GEX|/2，顶=拼接点
         stack: (point) => -Math.abs(point.gex) / 2,
         zeroGap: true,
+        wide: true,
       },
       {
         color: '#ffffff',
@@ -604,7 +609,10 @@ function drawSubBars(
   frame: SubFrame,
   yAt: (value: number) => number,
 ) {
-  const barW = Math.max(1, frame.slot * 0.5)
+  // wide 柱加 0.5px 让相邻柱相接，避免亚像素缝露出底色
+  const barW = series.wide
+    ? Math.max(1, frame.slot + 0.5)
+    : Math.max(1, frame.slot * 0.5)
   ctx.save()
   ctx.globalAlpha = series.alpha ?? 0.85
   for (let i = frame.start; i < frame.end; i += 1) {
@@ -655,9 +663,10 @@ export function drawSubchart(
     ctx.stroke()
   }
 
-  // 有正负刻度的指标画零轴，多条线重合时只画一次
+  // 有正负刻度的指标画零轴，多条线重合时只画一次；GEX 的中线单独画成细实线
   const zeroYs = new Set<number>()
-  for (const range of scales.values()) {
+  for (const [key, range] of scales) {
+    if (key === 'gex') continue
     if (range.min >= 0 || range.max <= 0) continue
     const y = Math.round(yOf(range)(0))
     if (zeroYs.has(y)) continue
@@ -669,6 +678,20 @@ export function drawSubchart(
     ctx.lineTo(frame.right, y)
     ctx.stroke()
     ctx.setLineDash([])
+  }
+
+  // GEX 50% 中线：细实线、与横向网格同色，画在柱之下当背景
+  const gexRange = scales.get('gex')
+  if (gexRange && gexRange.min < 0 && gexRange.max > 0) {
+    const y = Math.round(yOf(gexRange)(0))
+    ctx.save()
+    ctx.strokeStyle = '#22313f'
+    ctx.lineWidth = 0.5
+    ctx.beginPath()
+    ctx.moveTo(frame.left, y)
+    ctx.lineTo(frame.right, y)
+    ctx.stroke()
+    ctx.restore()
   }
 
   // 期现背离组的统计门槛：±0.7 虚线（约近 60 日的 80 分位，两线同侧越过才有效）
@@ -705,19 +728,10 @@ export function drawSubchart(
     }
   }
 
-  // GEX 50% 中线画在柱之后，避免被不透明柱盖住；拼接点在上方=卖P 占比过半，下方=卖C 占比过半
-  const gexRange = scales.get('gex')
+  // GEX 50% 中线标签：柱画完再写，避免被柱裁断
   if (gexRange && gexRange.min < 0 && gexRange.max > 0) {
     const y = Math.round(yOf(gexRange)(0))
-    ctx.setLineDash([3, 3])
-    ctx.strokeStyle = 'rgba(200,140,255,0.9)'
-    ctx.lineWidth = 1
-    ctx.beginPath()
-    ctx.moveTo(frame.left, y)
-    ctx.lineTo(frame.right, y)
-    ctx.stroke()
-    ctx.setLineDash([])
-    ctx.fillStyle = 'rgba(200,140,255,0.95)'
+    ctx.fillStyle = 'rgba(255,255,255,0.35)'
     ctx.font = '10px sans-serif'
     ctx.fillText('50%', frame.left + 4, y - 3)
   }

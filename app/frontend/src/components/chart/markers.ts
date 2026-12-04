@@ -1,7 +1,7 @@
 /**
  * 复盘图标记层：
  * - 期权到期倒计时（到期前 10 天在 K 线顶部标数字）
- * - 期货换月高峰期色带（主力合约交割月前一个月）和换月点三角
+ * - 期货换月高峰期在倒计时一行铺黑色背景（主力合约交割月前一个月）
  * - 开仓/平仓标记、准确率告警红 X
  */
 import type {
@@ -45,62 +45,25 @@ export function computeRollRegions(bars: readonly ChartBar[]): RollRegion[] {
   return regions
 }
 
-/** 换月高峰期整段压暗，并在左上角标出即将切换到的合约。 */
+/** 换月高峰期不再整段压暗，只在顶部「期权到期倒计时」一行铺黑底。 */
 export function drawRollRegions(
   ctx: CanvasRenderingContext2D,
   regions: readonly RollRegion[],
   frame: SeriesFrame,
   priceTop: number,
-  priceBottom: number,
   slot: number,
 ) {
   const half = Math.max(slot, 2) / 2
   ctx.save()
-  ctx.font = 'lighter 10px ui-monospace, Menlo, monospace'
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'alphabetic'
   for (const region of regions) {
     const start = Math.max(frame.start, region.start)
     const end = Math.min(frame.end - 1, region.end)
     if (start > end) continue
     const x0 = frame.xAt(start) - half
     const x1 = frame.xAt(end) + half
-    ctx.fillStyle = 'rgba(232, 200, 74, 0.05)'
-    ctx.fillRect(x0, priceTop, x1 - x0, priceBottom - priceTop)
-    if (x0 >= 8) {
-      ctx.fillStyle = '#e8c84a'
-      ctx.fillText(`${region.contract} 换月`, x0 + 3, priceTop + 10)
-    }
-  }
-  ctx.restore()
-}
-
-/** 期货主力合约变化当天，在价格面板顶部画空心三角 + “换”。 */
-export function drawRollMarkers(
-  ctx: CanvasRenderingContext2D,
-  bars: readonly ChartBar[],
-  frame: SeriesFrame,
-  priceTop: number,
-) {
-  ctx.save()
-  ctx.strokeStyle = '#fdcb6e'
-  ctx.fillStyle = '#fdcb6e'
-  ctx.lineWidth = 0.4
-  ctx.font = 'lighter 7px ui-monospace, Menlo, monospace'
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  for (let i = Math.max(1, frame.start); i < frame.end; i += 1) {
-    const contract = bars[i].fut_contract
-    const prev = bars[i - 1].fut_contract
-    if (!contract || !prev || contract === prev) continue
-    const x = frame.xAt(i)
-    ctx.beginPath()
-    ctx.moveTo(x, priceTop + 12)
-    ctx.lineTo(x - 6, priceTop + 2)
-    ctx.lineTo(x + 6, priceTop + 2)
-    ctx.closePath()
-    ctx.stroke()
-    ctx.fillText('换', x, priceTop + 5.5)
+    // 只铺到期倒计时那一行（priceTop 之上的顶栏），纯黑背景
+    ctx.fillStyle = '#000000'
+    ctx.fillRect(x0, 0, x1 - x0, priceTop)
   }
   ctx.restore()
 }

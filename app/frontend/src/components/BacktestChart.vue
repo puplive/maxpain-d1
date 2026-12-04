@@ -39,7 +39,6 @@ import { drawOiChart, hasHedgeData, hasIvSmile } from './chart/oichart'
 import {
   computeRollRegions,
   drawExpiryCountdown,
-  drawRollMarkers,
   drawRollRegions,
   drawTradeMarkers,
   drawWarnMarks,
@@ -115,7 +114,6 @@ const show = reactive<Record<string, boolean>>({
   stop: true,
   trade: true,
   eq: true,
-  roll: true,
   expiry: true,
   gpk: true,
   wall: false,
@@ -131,8 +129,8 @@ const TOGGLES = [
   { key: 'stop', label: '止损', color: COLORS.stop },
   { key: 'trade', label: '开平仓', color: '#ffffff' },
   { key: 'eq', label: '收益', color: COLORS.eq },
-  { key: 'roll', label: '换月', color: '#e8c84a' },
-  { key: 'expiry', label: '到期', color: '#54a0ff' },
+  // 换月黑底与到期倒计时共用一行，合并成一个开关
+  { key: 'expiry', label: '换月·到期', color: '#e8c84a' },
   ...DERIVATIVE_GROUPS.map((group) => ({
     key: group.key,
     label: group.label,
@@ -424,9 +422,9 @@ function draw() {
     ctx.fillText(fmtPrice(hi - ((hi - lo) * g) / 4), w - 6, y)
   }
 
-  // 换月高峰期色带：整段压暗 + 合约标签
-  if (show.roll) {
-    drawRollRegions(ctx, rollRegions.value, frame, priceTop, priceBottom, slot)
+  // 换月高峰期：在到期倒计时一行铺黑色背景（与倒计时共用开关）
+  if (show.expiry) {
+    drawRollRegions(ctx, rollRegions.value, frame, priceTop, slot)
   }
 
   // Call/Put Wall 之间填背景色带：始终显示，Wall 开关只控制两条墙线本身
@@ -563,9 +561,6 @@ function draw() {
     )
   }
   drawWarnMarks(ctx, props.indicators, frame, priceBottom - 10, slot)
-  if (show.roll) {
-    drawRollMarkers(ctx, props.bars, frame, priceTop)
-  }
   if (show.expiry) {
     drawExpiryCountdown(ctx, props.bars, frame, priceTop)
   }
@@ -1205,8 +1200,8 @@ const hoverTrades = computed(() => {
         </div>
       </div>
 
-      <!-- 详情固定栏：悬停只更新内容，不跟随鼠标、不遮挡图表 -->
-      <aside class="chart-side">
+      <!-- 详情栏悬浮在图表右上角：不占布局宽度，没有选中日时整栏隐藏 -->
+      <aside v-show="hoverData" class="chart-side">
       <div v-if="hoverData" class="tooltip">
         <div class="head">{{ hoverData.bar.d }}</div>
         <div class="row">
@@ -1301,7 +1296,6 @@ const hoverTrades = computed(() => {
           {{ item.reason }}
         </div>
       </div>
-      <div v-else class="side-hint">悬停 K 线<br />查看详情</div>
       </aside>
     </div>
   </div>
@@ -1396,16 +1390,14 @@ const hoverTrades = computed(() => {
 
 .chart-wrap {
   position: relative;
-  display: flex;
-  gap: 8px;
   width: 100%;
   height: 660px;
 }
 
 .chart-main {
   position: relative;
-  flex: 1 1 auto;
-  min-width: 0;
+  width: 100%;
+  height: 100%;
   touch-action: none;
   user-select: none;
 }
@@ -1417,26 +1409,25 @@ const hoverTrades = computed(() => {
   cursor: crosshair;
 }
 
-/* 详情固定栏：始终占在图表右侧，悬停只刷新内容，不跟随鼠标、不压图 */
+/* 详情栏：悬浮在图表右上角，不占布局宽度，半透明底可透视 K 线 */
 .chart-side {
-  flex: 0 0 236px;
+  position: absolute;
+  top: 8px;
+  right: 8px;
   width: 236px;
+  max-height: calc(100% - 16px);
   padding: 8px 10px;
-  border: 1px solid #2d3436;
+  border: 1px solid rgba(45, 52, 54, 0.65);
   border-radius: 6px;
-  background: rgba(15, 22, 29, 0.95);
+  background: rgba(15, 22, 29, 0.55);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   overflow-y: auto;
+  z-index: 5;
   font-size: 11px;
   line-height: 17px;
   color: #c8d6e5;
   font-variant-numeric: tabular-nums;
-}
-
-.side-hint {
-  padding-top: 40px;
-  color: #576574;
-  text-align: center;
-  line-height: 1.8;
 }
 
 .tooltip {
@@ -1515,10 +1506,9 @@ const hoverTrades = computed(() => {
   color: #ff8787;
 }
 
-/* 窄屏：详情栏移到图表下方 */
+/* 窄屏：详情栏横跨图表顶部悬浮 */
 @media (max-width: 900px) {
   .chart-wrap {
-    flex-direction: column;
     height: auto;
   }
 
@@ -1527,9 +1517,10 @@ const hoverTrades = computed(() => {
   }
 
   .chart-side {
-    flex: none;
-    width: 100%;
-    max-height: 240px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-height: 45%;
   }
 }
 </style>
