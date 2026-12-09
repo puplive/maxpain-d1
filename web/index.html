@@ -3311,6 +3311,30 @@ function drawChart(data, trades, params, stopCurve, nextDirPred, openPos, eqCurv
         ctx.textAlign = 'left';
         ctx.fillText(eqText, eqX + 6, pad.top + 25);
       }
+      // ATR止损参考: 按选中K线收盘价算多空两侧明日止损(不用入场止损封顶, 不依赖持仓)
+      {
+        const _av = mainAtr[state.hoverIdx];
+        const _aV = isFinite(_av) ? _av : row.c * 0.005;
+        const _lStop = row.c - _aV * params.atrMult;
+        const _sStop = row.c + _aV * params.atrMult;
+        const _lbl = 'ATR止损 ';
+        const _tL = '多' + _lStop.toFixed(0);
+        const _tS = ' / 空' + _sStop.toFixed(0);
+        ctx.font = 'lighter 11px sans-serif';
+        ctx.textAlign = 'left';
+        const _w = ctx.measureText(_lbl + _tL + _tS).width;
+        let _ax = hx + 8;
+        if (_ax + _w + 12 > W - pad.right) _ax = hx - _w - 20;
+        const _ay = pad.top + 43;
+        ctx.fillStyle = '#ff4757';
+        ctx.fillText(_lbl, _ax + 6, _ay);
+        let _cx = _ax + 6 + ctx.measureText(_lbl).width;
+        ctx.fillStyle = '#5cd85a';
+        ctx.fillText(_tL, _cx, _ay);
+        _cx += ctx.measureText(_tL).width;
+        ctx.fillStyle = '#ff6b6b';
+        ctx.fillText(_tS, _cx, _ay);
+      }
       ctx.restore();
     }
 

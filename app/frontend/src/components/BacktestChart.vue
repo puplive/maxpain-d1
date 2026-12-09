@@ -64,6 +64,8 @@ const props = defineProps<{
   /** 期末未平仓，信息栏在持仓区间内显示浮动盈亏 */
   openPosition?: BacktestPosition | null
   mult?: number
+  /** 追踪止损 ATR 倍数，十字线处算 ATR 止损参考价用 */
+  atrMult?: number
 }>()
 
 const wrapRef = ref<HTMLDivElement | null>(null)
@@ -675,6 +677,32 @@ function draw() {
       ctx.fillText(fmtPrice(value), w - 6, lineY)
     }
     ctx.setLineDash([])
+
+    // ATR止损参考：按选中 K 线收盘价算多空两侧的次日追踪止损（旧页同口径，不依赖持仓）
+    const atr = props.indicators[idx]?.atr
+    const bar = props.bars[idx]
+    if (bar && atr != null && Number.isFinite(atr)) {
+      const mult = props.atrMult ?? 0.5
+      const label = 'ATR止损 '
+      const longTxt = `多${(bar.c - atr * mult).toFixed(0)}`
+      const shortTxt = ` / 空${(bar.c + atr * mult).toFixed(0)}`
+      ctx.save()
+      ctx.font = '11px ui-monospace, Menlo, monospace'
+      ctx.textBaseline = 'top'
+      ctx.textAlign = 'left'
+      const textW = ctx.measureText(label + longTxt + shortTxt).width
+      const tx = x + 6 + textW > w - PAD_RIGHT ? x - 6 - textW : x + 6
+      const ty = priceTop + 10
+      ctx.fillStyle = '#ff4757'
+      ctx.fillText(label, tx, ty)
+      let cx = tx + ctx.measureText(label).width
+      ctx.fillStyle = COLORS.up
+      ctx.fillText(longTxt, cx, ty)
+      cx += ctx.measureText(longTxt).width
+      ctx.fillStyle = COLORS.down
+      ctx.fillText(shortTxt, cx, ty)
+      ctx.restore()
+    }
   }
 }
 

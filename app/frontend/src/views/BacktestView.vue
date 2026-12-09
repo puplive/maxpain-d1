@@ -752,6 +752,7 @@ onMounted(async () => {
         :capital="result.summary.capital"
         :open-position="result.open_position"
         :mult="resultMult"
+        :atr-mult="Number(result.params.atrMult ?? 0.5)"
       />
     </n-card>
 
