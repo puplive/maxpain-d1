@@ -5347,8 +5347,9 @@ function drawChart(data, trades, params, stopCurve, nextDirPred, openPos, eqCurv
     e.preventDefault();
     const mx = getDataX(e.clientX);
     const idxUnderMouse = state.start + mx / state.barW;
-    // 指数平滑：高分辨率滚轮/捏合的小 delta 也能平顺缩放
-    const factor = Math.max(0.7, Math.min(1.4, Math.exp(deltaY * (pinch ? 0.01 : 0.002))));
+    // 指数平滑：高分辨率滚轮/捏合的小 delta 也能平顺缩放。
+    // barW 是「像素/根」，与 app 的可见根数方向相反，deltaY 取反
+    const factor = Math.max(0.7, Math.min(1.4, Math.exp(-deltaY * (pinch ? 0.01 : 0.002))));
     const newBarW = Math.max(2, Math.min(40, state.barW * factor));
     state.start = Math.max(0, idxUnderMouse - mx / newBarW);
     state.barW = newBarW;
@@ -5451,7 +5452,8 @@ function drawChart(data, trades, params, stopCurve, nextDirPred, openPos, eqCurv
       e.preventDefault();
       const mx = getDataX(e.clientX);
       const idxUnderMouse = state.start + mx / state.barW;
-      const factor = Math.max(0.7, Math.min(1.4, Math.exp(deltaY * (pinch ? 0.01 : 0.002))));
+      // barW 与 app 可见根数方向相反，deltaY 取反
+      const factor = Math.max(0.7, Math.min(1.4, Math.exp(-deltaY * (pinch ? 0.01 : 0.002))));
       const newBarW = Math.max(2, Math.min(40, state.barW * factor));
       state.start = Math.max(0, idxUnderMouse - mx / newBarW);
       state.barW = newBarW;
