@@ -5328,12 +5328,28 @@ function drawChart(data, trades, params, stopCurve, nextDirPred, openPos, eqCurv
     // 移到子图/外部不清除选中，保留上次悬停位置
   };
 
+  // 缩放触发与 app 一致：Ctrl/Cmd+滚轮（含触摸板捏合）或按住鼠标键滚轮才缩放，
+  // 普通滚轮留给页面滚动；触摸板双指横滑平移图表
   canvas.onwheel = (e) => {
+    const pinch = e.ctrlKey || e.metaKey;
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1;
+    const deltaX = e.deltaX * unit;
+    const deltaY = e.deltaY * unit;
+    const horizontal = Math.abs(deltaX) > Math.abs(deltaY) && deltaX !== 0;
+    if (!pinch && horizontal) {
+      e.preventDefault();
+      state.start = Math.max(0, state.start + deltaX / state.barW);
+      render();
+      return;
+    }
+    if (deltaY === 0) return;
+    if (!pinch && !state.dragging) return;
     e.preventDefault();
     const mx = getDataX(e.clientX);
     const idxUnderMouse = state.start + mx / state.barW;
-    const zoom = e.deltaY > 0 ? 0.85 : 1.18;
-    const newBarW = Math.max(2, Math.min(40, state.barW * zoom));
+    // 指数平滑：高分辨率滚轮/捏合的小 delta 也能平顺缩放
+    const factor = Math.max(0.7, Math.min(1.4, Math.exp(deltaY * (pinch ? 0.01 : 0.002))));
+    const newBarW = Math.max(2, Math.min(40, state.barW * factor));
     state.start = Math.max(0, idxUnderMouse - mx / newBarW);
     state.barW = newBarW;
     render();
@@ -5417,12 +5433,26 @@ function drawChart(data, trades, params, stopCurve, nextDirPred, openPos, eqCurv
         subCanvas.style.cursor = 'crosshair';
       }
     };
+    // 与主图/app 同口径：Ctrl/Cmd+滚轮或按住鼠标键滚轮缩放，双指横滑平移
     subCanvas.onwheel = function(e) {
+      const pinch = e.ctrlKey || e.metaKey;
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1;
+      const deltaX = e.deltaX * unit;
+      const deltaY = e.deltaY * unit;
+      const horizontal = Math.abs(deltaX) > Math.abs(deltaY) && deltaX !== 0;
+      if (!pinch && horizontal) {
+        e.preventDefault();
+        state.start = Math.max(0, state.start + deltaX / state.barW);
+        render();
+        return;
+      }
+      if (deltaY === 0) return;
+      if (!pinch && !state.dragging) return;
       e.preventDefault();
       const mx = getDataX(e.clientX);
       const idxUnderMouse = state.start + mx / state.barW;
-      const zoom = e.deltaY > 0 ? 0.85 : 1.18;
-      const newBarW = Math.max(2, Math.min(40, state.barW * zoom));
+      const factor = Math.max(0.7, Math.min(1.4, Math.exp(deltaY * (pinch ? 0.01 : 0.002))));
+      const newBarW = Math.max(2, Math.min(40, state.barW * factor));
       state.start = Math.max(0, idxUnderMouse - mx / newBarW);
       state.barW = newBarW;
       render();
@@ -5716,8 +5746,14 @@ function drawEquityCurve(eqCurve, cap, closes, vols, realEq) {
       data.hoverIdx = -1;
       renderCurve(-1);
     });
+    // 与主图/app 同口径：Ctrl/Cmd+滚轮（含捏合）或按住鼠标键滚轮缩放，
+    // 普通滚轮交给页面滚动；双指横滑平移
     canvas.addEventListener('wheel', function(e) {
-      e.preventDefault();
+      const pinch = e.ctrlKey || e.metaKey;
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1;
+      const deltaX = e.deltaX * unit;
+      const deltaY = e.deltaY * unit;
+      const horizontal = Math.abs(deltaX) > Math.abs(deltaY) && deltaX !== 0;
       const rect = canvas.getBoundingClientRect();
       const mx = e.clientX - rect.left - pad.left;
       const curve = data.curve;
@@ -5725,12 +5761,23 @@ function drawEquityCurve(eqCurve, cap, closes, vols, realEq) {
       const lo0 = data.view.lo;
       const span = data.view.hi - lo0;
       if (span <= 0) return;
-      const zoomOut = e.deltaY > 0;
+      if (!pinch && horizontal) {
+        e.preventDefault();
+        const nlo = Math.max(0, Math.min(vLen - span, Math.round(lo0 + (deltaX / cw) * span)));
+        data.view.lo = nlo; data.view.hi = nlo + span;
+        renderCurve(-1);
+        return;
+      }
+      if (deltaY === 0) return;
+      if (!pinch && !data._pan) return;
+      e.preventDefault();
+      const zoomOut = deltaY > 0;
       if (zoomOut && span >= vLen) return;   // 已全览，无法再缩小
       if (!zoomOut && span <= 1) return;     // 已最大放大
-      let nspan;
-      if (zoomOut) nspan = Math.min(vLen, Math.max(span + 1, Math.round(span * 1.4)));
-      else nspan = Math.max(1, Math.min(span - 1, Math.round(span / 1.4)));
+      const factor = Math.max(0.7, Math.min(1.4, Math.exp(deltaY * (pinch ? 0.01 : 0.002))));
+      const nspan = zoomOut
+        ? Math.min(vLen, Math.max(span + 1, Math.round(span * factor)))
+        : Math.max(1, Math.min(span - 1, Math.round(span * factor)));
       const cur = lo0 + Math.max(0, Math.min(1, mx / cw)) * span;
       let nlo = Math.round(cur - (cur - lo0) * (nspan / span));
       if (!isFinite(nlo)) nlo = lo0;

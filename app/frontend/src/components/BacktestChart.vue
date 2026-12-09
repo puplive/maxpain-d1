@@ -1409,11 +1409,12 @@ const hoverTrades = computed(() => {
   cursor: crosshair;
 }
 
-/* 详情栏：悬浮在图表右上角，不占布局宽度，半透明底可透视 K 线 */
+/* 详情栏：悬浮在图表右上角，不占布局宽度，半透明底可透视 K 线；
+   right 留出画布右侧的价格轴区（PAD_RIGHT=64），避免挡住十字线右端价格标签 */
 .chart-side {
   position: absolute;
   top: 8px;
-  right: 8px;
+  right: 70px;
   width: 236px;
   max-height: calc(100% - 16px);
   padding: 8px 10px;
