@@ -37,7 +37,7 @@ interface UiCondition {
   targetKind: 'indicator' | 'value' | 'percentile'
   targetId: string
   targetValue: number | null
-  /** 分位目标的回看窗口（交易日） */
+  /** 分位目标的回看窗口（交易日）；0 表示全部历史 */
   targetWindow: number
   aggregate: 'any' | 'last' | 'all'
 }
@@ -214,10 +214,10 @@ const targetKindOptions = [
   { label: '分位阈值', value: 'percentile' },
 ]
 
-// 分位目标可选的回看窗口，来自后端 screen/meta
+// 分位目标可选的回看窗口，来自后端 screen/meta；0 表示全部历史
 const pctlWindowOptions = computed(() =>
-  (meta.value?.pctl_windows ?? [20, 60, 120]).map((days) => ({
-    label: `近${days}日`,
+  (meta.value?.pctl_windows ?? [20, 60, 120, 300, 0]).map((days) => ({
+    label: days === 0 ? '全部' : `近${days}日`,
     value: days,
   })),
 )

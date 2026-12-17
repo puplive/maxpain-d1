@@ -92,13 +92,13 @@ def load_bars(symbol: str, limit: int) -> list[dict]:
     return load_history(symbol)[-limit:]
 
 
-# 看板筛选只关心最近一段 K 线；完整品种文件含 oc_chain（几十 MB），
-# 全量解析会让首屏筛选卡住，所以由 build_web_data.py 预生成 screen.json。
-# 尾部长度取「条件窗口上限 + 分位窗口上限」（build 脚本 SCREEN_TAIL），
-# 除 TAIL_FIELDS 外还带净对冲 hdg（ΣΔ×OI），供筛选时现算滚动分位
+# 看板筛选不解析完整品种文件（含 oc_chain，逐个解析会卡住），
+# 所以由 build_web_data.py 预生成 screen.json 轻量日线；
+# 为支持「全部分位」存的是每品种全部历史，筛选时按条件窗口截取尾部。
+# 除 TAIL_FIELDS 外还带净对冲 hdg（ΣΔ×OI）与 Call/Put 墙 cw/pw
 TAIL_FIELDS = (
     "d", "o", "h", "l", "c",
-    "mp", "bec", "bep", "gpk", "gex",
+    "mp", "bec", "bep", "gpk", "cw", "pw", "gex",
     "oi_pcr", "ivs", "vr", "atm_iv",
 )
 
@@ -111,8 +111,8 @@ def _load_screen_tail(mtime: float) -> dict[str, tuple[dict, ...]]:
     return {sym: tuple(rows) for sym, rows in payload.items()}
 
 
-def load_screen_tail(symbol: str, limit: int = 3) -> list[dict]:
-    """返回最近 limit 根日线（轻量字段）；品种不存在时返回空列表。"""
+def load_screen_tail(symbol: str, limit: int | None = 3) -> list[dict]:
+    """返回最近 limit 根日线（轻量字段）；limit=None 返回全部历史；品种不存在返回空列表。"""
     path = settings.web_data_dir / "screen.json"
     if not path.is_file():
         # 兼容旧数据目录：还没有 screen.json 时回退到解析完整文件
@@ -120,9 +120,12 @@ def load_screen_tail(symbol: str, limit: int = 3) -> list[dict]:
         if not full_path.is_file():
             return []
         payload = json.loads(full_path.read_text(encoding="utf-8"))
+        rows = payload if limit is None else payload[-limit:]
         return [
             {key: row.get(key) for key in TAIL_FIELDS}
-            for row in payload[-limit:]
+            for row in rows
         ]
     rows = _load_screen_tail(path.stat().st_mtime).get(symbol, ())
+    if limit is None:
+        return list(rows)
     return list(rows[-limit:])

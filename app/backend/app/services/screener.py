@@ -17,6 +17,9 @@ INDICATORS = [
     {"id": "bec", "label": "BEC", "kind": "value", "field": "bec"},
     {"id": "bep", "label": "BEP", "kind": "value", "field": "bep"},
     {"id": "gpk", "label": "Gamma峰值", "kind": "value", "field": "gpk"},
+    # Call/Put 墙：±20% 带内 Γ×OI 最集中的行权价，build_web_data 预计算写进 screen.json
+    {"id": "cw", "label": "Call墙", "kind": "value", "field": "cw"},
+    {"id": "pw", "label": "Put墙", "kind": "value", "field": "pw"},
     # 卖方净空 Gamma 恒为负，分位越低=|GEX|越大=对冲加速力越强
     {"id": "gex", "label": "GEX(卖方净空)", "kind": "value", "field": "gex"},
     {"id": "oi_pcr", "label": "OI PCR", "kind": "value", "field": "oi_pcr"},
@@ -49,8 +52,9 @@ AGGREGATES = [
 WINDOWS = [1, 2, 3, 5, 10, 20]
 
 # 分位目标：左侧单值指标在近 N 根日线（含当日）中的分位（0~1），
-# 任意单值指标都能用；样本不足 20 个时该日不参与判断
-PCT_WINDOWS = [20, 60, 120]
+# 任意单值指标都能用；0 表示全部历史（品种上市以来至当日）；样本不足 20 个时该日不参与判断
+PCT_ALL = 0
+PCT_WINDOWS = [20, 60, 120, 300, PCT_ALL]
 PCT_MIN_SAMPLES = 20
 
 _BEHAVIOR_VERB = {
@@ -154,15 +158,19 @@ def _range_match(cond: dict, rows: list[dict], index: int) -> bool:
 
 
 def _percentile_series(
-    rows: list[dict], field: str, window: int
+    rows: list[dict], field: str, window: int, start_index: int = 0
 ) -> list[float | None]:
-    """单值指标在近 window 根日线（含当日）中的分位 0~1；缺失值跳过。"""
+    """单值指标在近 window 根日线（含当日）中的分位 0~1；缺失值跳过。
+
+    window <= 0 表示全部历史（从第一根到当日）；只算 start_index 之后的行，
+    调用方传条件窗口起点，避免在全历史行上逐日重算。
+    """
     ranks: list[float | None] = [None] * len(rows)
-    for index in range(len(rows)):
+    for index in range(start_index, len(rows)):
         value = rows[index].get(field)
         if value is None:
             continue
-        start = max(0, index - window + 1)
+        start = 0 if window <= 0 else max(0, index - window + 1)
         samples = [
             float(item[field])
             for item in rows[start:index + 1]
@@ -181,7 +189,11 @@ def _value_series(
     field = left["field"]
     target = cond["target"]
     if target["type"] == "percentile":
-        ranks = _percentile_series(rows, field, int(target["window"]))
+        # 上穿/下穿要读前一日，多算一根
+        start_index = max(0, len(rows) - int(cond["window"]) - 1)
+        ranks = _percentile_series(
+            rows, field, int(target["window"]), start_index
+        )
         return ranks, [float(target["value"])] * len(rows)
     values = [
         float(row[field]) if row.get(field) is not None else None for row in rows
@@ -224,9 +236,9 @@ def _describe(cond: dict, rows: list[dict], index: int) -> str:
     row = rows[index]
     target = cond["target"]
     if target["type"] == "percentile":
-        target_text = (
-            f"{_fmt(float(target['value']))}（近{int(target['window'])}日分位）"
-        )
+        window = int(target["window"])
+        scope = "全部历史分位" if window <= 0 else f"近{window}日分位"
+        target_text = f"{_fmt(float(target['value']))}（{scope}）"
     else:
         value = _target_of(cond, row) or 0.0
         target_label = _target_label(cond)
@@ -289,10 +301,22 @@ def screen(
         """条件需要的尾部长度：条件窗口 + 1 根（前一日）或 + 分位窗口。"""
         target = cond["target"]
         if target["type"] == "percentile":
-            return int(cond["window"]) + int(target["window"])
+            window = int(target["window"])
+            if window <= 0:
+                return int(cond["window"]) + 1
+            return int(cond["window"]) + window
         return int(cond["window"]) + 1
 
-    tail = max(_need(cond) for cond in conditions)
+    def _uses_all_history(cond: dict) -> bool:
+        target = cond["target"]
+        return (
+            target["type"] == "percentile"
+            and int(target["window"]) <= 0
+        )
+
+    # 「全部分位」要看上市以来全部样本，其余条件只读尾部即可
+    load_all = any(_uses_all_history(cond) for cond in conditions)
+    tail = None if load_all else max(_need(cond) for cond in conditions)
     scope = set(symbols or [])
 
     matched = []

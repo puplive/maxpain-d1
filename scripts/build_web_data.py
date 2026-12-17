@@ -1,10 +1,11 @@
 """将 data/czce/*.json + data/dce/*.json 合并拆分成 web/data/{symbol}.json
 并生成 web/data/index.json（品种列表）、expiries.json（期权日历）、
-holidays.json（中美休市日历）、screen.json（看板筛选用轻量尾部数据）
+holidays.json（中美休市日历）、screen.json（看板筛选用轻量数据）
 
 用法: python scripts/build_web_data.py
 """
 import json
+import math
 from pathlib import Path
 
 from intl_expiries import intl_expiries
@@ -100,12 +101,11 @@ SCREEN_FIELDS = (
     'oi_pcr', 'ivs', 'vr', 'atm_iv',
 )
 
-# 看板筛选支持的窗口（与后端 screener.py 的 WINDOWS 一致）
-SCREEN_WINDOWS = (1, 2, 3, 5, 10, 20)
-# 分位目标的回看窗口（与后端 screener.py 的 PCT_WINDOWS 一致）；
-# 分位由后端在筛选时对原始字段现算，这里只需保证尾部回看长度够用
-PCT_WINDOWS = (20, 60, 120)
-SCREEN_TAIL = max(SCREEN_WINDOWS) + max(PCT_WINDOWS)
+# screen.json 存每个品种全部历史的轻量字段（不含 oc_chain）：
+# 后端筛选时现算分位，其中「全部分位」需要完整历史样本
+
+_WALL_BAND = 0.2  # Call/Put 墙的 Gamma 统计带（现价 ±20%，同 gpk 口径）
+_SQRT_1_2PI = 0.3989422804014327
 
 
 def _net_hedge(rec: dict) -> float | None:
@@ -130,6 +130,122 @@ def _net_hedge(rec: dict) -> float | None:
                 total += float(value)
                 found = True
     return total if found else None
+
+
+def _finite(value: object) -> float:
+    """有限数值转 float；None/非法值返回 0（与后端 derivatives.py 的 _entry_num 一致）。"""
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return float(value)
+    return 0.0
+
+
+def _call_put_walls(rec: dict) -> tuple[float | None, float | None]:
+    """Call墙/Put墙：±20% 带内 Γ×OI 最集中的行权价（Call / Put 分开取）。
+
+    口径同 app/backend/app/services/derivatives.py：有按月链 ocm 时逐月用
+    各自 dte 与标的期货价 f 汇总，旧数据回退到聚合链 oc_chain + 近月 dte。
+    """
+    raw_chain = rec.get('oc_chain')
+    close = rec.get('c')
+    if not raw_chain or close is None:
+        return None, None
+    try:
+        chain = json.loads(raw_chain) if isinstance(raw_chain, str) else raw_chain
+    except (TypeError, ValueError):
+        return None, None
+    if not isinstance(chain, list) or not chain:
+        return None, None
+    close = float(close)
+    if close <= 0:
+        return None, None
+    oc = rec.get('oc')
+    spot = float(oc) if isinstance(oc, (int, float)) and oc > 0 else close
+    low, high = close * (1 - _WALL_BAND), close * (1 + _WALL_BAND)
+    call_gamma: dict[float, float] = {}
+    put_gamma: dict[float, float] = {}
+
+    def add_gamma(strike, co, po, civ, piv, fwd, t, sqrt_t):
+        if co > 0 and civ > 0:
+            d1 = (math.log(fwd / strike) + 0.5 * civ * civ * t) / (civ * sqrt_t)
+            gamma = (
+                _SQRT_1_2PI * math.exp(-0.5 * d1 * d1)
+                / (fwd * civ * sqrt_t) * co
+            )
+            call_gamma[strike] = call_gamma.get(strike, 0.0) + gamma
+        if po > 0 and piv > 0:
+            d1 = (math.log(fwd / strike) + 0.5 * piv * piv * t) / (piv * sqrt_t)
+            gamma = (
+                _SQRT_1_2PI * math.exp(-0.5 * d1 * d1)
+                / (fwd * piv * sqrt_t) * po
+            )
+            put_gamma[strike] = put_gamma.get(strike, 0.0) + gamma
+
+    months = rec.get('ocm')
+    if isinstance(months, str):
+        try:
+            months = json.loads(months)
+        except (TypeError, ValueError):
+            months = None
+    if isinstance(months, list) and months:
+        for month in months:
+            if not isinstance(month, dict):
+                continue
+            dte = month.get('dte')
+            t = (
+                float(dte) / 365
+                if isinstance(dte, (int, float)) and dte > 0
+                else 1 / 365
+            )
+            sqrt_t = math.sqrt(t)
+            fwd_val = month.get('f')
+            fwd = (
+                float(fwd_val)
+                if isinstance(fwd_val, (int, float))
+                and math.isfinite(fwd_val)
+                and fwd_val > 0
+                else spot
+            )
+            for entry in month.get('k') or []:
+                if not isinstance(entry, (list, tuple)) or len(entry) < 5:
+                    continue
+                strike = entry[0]
+                if not isinstance(strike, (int, float)) or strike <= 0:
+                    continue
+                strike = float(strike)
+                if strike < low or strike > high:
+                    continue
+                add_gamma(
+                    strike, _finite(entry[1]), _finite(entry[2]),
+                    _finite(entry[3]), _finite(entry[4]), fwd, t, sqrt_t,
+                )
+    else:
+        dte = rec.get('dte')
+        t = (
+            float(dte) / 365
+            if isinstance(dte, (int, float)) and dte > 0
+            else 1 / 365
+        )
+        sqrt_t = math.sqrt(t)
+        for item in chain:
+            if not isinstance(item, dict):
+                continue
+            strike = item.get('s')
+            if not isinstance(strike, (int, float)) or strike <= 0:
+                continue
+            strike = float(strike)
+            if strike < low or strike > high:
+                continue
+            add_gamma(
+                strike, _finite(item.get('co')), _finite(item.get('po')),
+                _finite(item.get('civ')), _finite(item.get('piv')),
+                spot, t, sqrt_t,
+            )
+    cw = max(call_gamma, key=call_gamma.get) if call_gamma else None
+    pw = max(put_gamma, key=put_gamma.get) if put_gamma else None
+    return (
+        round(cw, 2) if cw is not None else None,
+        round(pw, 2) if pw is not None else None,
+    )
 
 
 def main():
@@ -200,22 +316,24 @@ def main():
         json.dumps({'items': holiday_items}, ensure_ascii=False)
     )
 
-    # 看板筛选用轻量尾部数据：整份品种文件含 oc_chain，全量解析太慢。
-    # 尾部长度 = 条件窗口上限 + 分位窗口上限，保证 120 日分位能回溯；
-    # 净对冲 hdg 由 oc_chain 现算写入（ΣΔ×OI，带符号，口径同附图），
-    # 分位本身不预计算，由后端筛选时对任意单值指标现算
-    screen_tail = {}
+    # 看板筛选用轻量数据：整份品种文件含 oc_chain，全量解析太慢。
+    # 存全部历史日线的轻量字段，后端筛选时按条件窗口截尾部、现算分位；
+    # 净对冲 hdg（ΣΔ×OI，带符号）与 Call/Put 墙由完整记录现算写入
+    screen_rows = {}
     for sym in symbols:
-        rows = sorted(pool[sym].values(), key=lambda r: r['d'])[-SCREEN_TAIL:]
+        rows = sorted(pool[sym].values(), key=lambda r: r['d'])
         tail_rows = []
         for rec in rows:
             item = {key: rec.get(key) for key in SCREEN_FIELDS}
             hedge = _net_hedge(rec)
             item['hdg'] = round(hedge, 2) if hedge is not None else None
+            cw, pw = _call_put_walls(rec)
+            item['cw'] = cw
+            item['pw'] = pw
             tail_rows.append(item)
-        screen_tail[sym] = tail_rows
+        screen_rows[sym] = tail_rows
     (OUT_DIR / 'screen.json').write_text(
-        json.dumps(screen_tail, ensure_ascii=False, separators=(',', ':'))
+        json.dumps(screen_rows, ensure_ascii=False, separators=(',', ':'))
     )
 
     total = sum(len(pool[sym]) for sym in symbols)
