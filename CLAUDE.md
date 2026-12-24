@@ -11,7 +11,9 @@
 ├── scripts/
 │   ├── expiry_rules.py                 # 期权到期日规则（三所统一维护）
 │   ├── convert_czce.py                 # CZCE 官网 TXT → data/czce/*.json
-│   ├── convert_dce_xlsx.py             # DCE 官网 XLSX → data/dce/*.json
+│   ├── convert_dce_xlsx.py             # DCE 官网 XLSX/CSV → data/dce/*.json（CSV 优先）
+│   ├── download_dce.py                 # DCE 每日行情接口 → CSV（Chrome CDP 过瑞数挑战）
+│   ├── download_czce_cffex_gfex.py     # CZCE 每日 txt 增量 + CFFEX/GFEX 年度 zip 下载
 │   ├── convert_shfe.py                 # SHFE 官网 XLSX → data/shfe/*.json
 │   ├── fetch_data.py                   # AKShare 拉取（次要路径，仅 CZCE，不稳定）
 │   ├── build_web_data.py               # data/*.json → web/data/*.json（合并去重+计算衍生指标）
@@ -235,12 +237,20 @@ GFEX 到期月交易日历未覆盖时（跨年合约、原始文件只到当月
 ```bash
 python scripts/run_all_parallel.py 20261130   # 也支持整月 202611
 ```
-它先补下上期所每日 .dat，再并行转换六所（各转换脚本均支持年/月/日粒度，单日只算当天），
+它先补下上期所每日 .dat、大商所每日接口 CSV（会短暂弹出 Chrome 过瑞数挑战，已是最新则不弹），
+再并行转换六所（各转换脚本均支持年/月/日粒度，单日只算当天），
 最后执行 `build_web_data.py`。下面分所步骤中的「构建前端数据」在整条流水线里只需跑一次。
 
 ### CZCE（郑商所）
 
-1. 去官网下载 TXT 文件到 `file/czce/`
+1. 年度 zip 被瑞数 JS 挑战拦截（普通请求 412），改用免挑战的每日行情 txt 增量补写：
+```bash
+python scripts/download_czce_cffex_gfex.py --year 2026
+```
+   按 `expiry_rules` 交易日历只补本地文件最后一个日期之后的交易日，每天传 `--year` 不会重复下载；
+   txt 存到 `file/czce/ALLFUTURES{year}/`、`ALLOPTIONS{year}/`，行尾 `|` 会补空格避免转换时丢最后一列。
+   同一脚本还会下载 CFFEX/GFEX 年度 zip；GFEX 的 CDN 个别节点会缓存旧文件，脚本用 DoH 查全部
+   节点并按 `Last-Modified` 从新到旧逐个尝试，下载先写 `.part` 校验 zip 再替换。
 2. 运行转换：
 ```bash
 python scripts/convert_czce.py --date 2026            # 全年
@@ -254,20 +264,28 @@ python scripts/build_web_data.py
 
 ### DCE（大商所）
 
-1. 去官网下载 XLSX：
-   - 期货: `allVarietyFtr2026.zip`
-   - 期权: `allVarietyOpt2026.zip`
-2. 解压到 `file/dce/`：
+改用官网每日行情接口，不再手动下载 zip/xlsx：
 ```bash
-unzip -o allVarietyFtr2026.zip -d file/dce/allVarietyFtr2026
-unzip -o allVarietyOpt2026.zip -d file/dce/allVarietyOpt2026
+python scripts/download_dce.py --date 20261224        # 补到某天（缺哪几天补哪几天）
+python scripts/download_dce.py --date 202612          # 某月
+python scripts/download_dce.py --date 2026            # 全年
+python scripts/download_dce.py --seed                 # 现有全部年份 xlsx/pkl 转 CSV
 ```
-3. 运行转换：
+- 官网接口有瑞数 JS 挑战，普通请求一律 412，必须启动**有界面** Chrome（无头/Playwright
+  都过不了挑战），通过 CDP 连上后在页面内用 XHR 调 `dayQuotes`（fetch 会 412）。
+  脚本每次用临时 profile，约 13 秒过挑战；本地已是最新时不会启动 Chrome。
+- 数据存 `file/dce/allVarietyFtr{year}/{prefix}_ftr.csv`、`allVarietyOpt{year}/{prefix}_opt.csv`，
+  列名和官网 xlsx 完全一致。接口是单边口径、xlsx 是双边口径：成交量/持仓量/持仓量变化 ×2，
+  成交额 ×20000（万元→元），行权量 `matchQtySum` 与 xlsx 一致不翻倍；
+  跳过 `contractId` 为空的小计行和 `l2701F` 这类月均价合约，只保留 `DCE_SYMBOLS` 里的品种。
+- 历史 2020–2026 已用 `--seed` 转成 CSV；`convert_dce_xlsx.py` 优先读 CSV，没有 CSV 时回退
+  xlsx + 同目录 `.pkl` 缓存（读 xlsx 很慢，日常不要走回退路径）。
+运行转换：
 ```bash
 python scripts/convert_dce_xlsx.py --date 2026        # 全年
 python scripts/convert_dce_xlsx.py --date 20260629 --symbol M  # 单品种
 ```
-4. 构建前端数据：
+构建前端数据：
 ```bash
 python scripts/build_web_data.py
 ```

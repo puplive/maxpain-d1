@@ -22,12 +22,14 @@ print(f"📅 日期: {date_day}")
 
 # 上期所每日 .dat 先落盘，convert_shfe 才能读到当天数据；非交易日接口 404 自动跳过
 subprocess.run(f"python scripts/download_shfe_daily.py --date {date_day}", shell=True)
+# 大商所每日行情走官网接口写入 CSV（会短暂弹出 Chrome 过瑞数挑战）；已是最新则不弹
+subprocess.run(f"python scripts/download_dce.py --date {date_day}", shell=True)
 
 commands = [
     f"python scripts/convert_czce.py --date {date_day}",
     f"python scripts/convert_dce_xlsx.py --date {date_day}",
     f"python scripts/convert_cffex.py --date {date_day}",
-    # f"python scripts/convert_gfex.py --date {date_day}",
+    f"python scripts/convert_gfex.py --date {date_day}",
     f"python scripts/convert_shfe.py --date {date_day}",
 ]
 

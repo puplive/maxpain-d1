@@ -229,19 +229,28 @@ def _read_cached_xlsx(path):
     return df
 
 
+def _read_table(csv_path: Path, xlsx_path: Path):
+    """优先读同目录 CSV（历史 xlsx 转出或每日接口增量写入），没有时回退 xlsx+pkl"""
+    if csv_path.exists():
+        return pd.read_csv(csv_path, dtype={'交易日期': str})
+    return _read_cached_xlsx(xlsx_path)
+
+
 def process_symbol(sym, prefix, year, date=None):
     """处理单个品种某一年"""
     ftr_year = f'allVarietyFtr{year}'
     opt_year = f'allVarietyOpt{year}'
 
+    ftr_csv = XLSX_DIR / ftr_year / f'{prefix}_ftr.csv'
+    opt_csv = XLSX_DIR / opt_year / f'{prefix}_opt.csv'
     ftr_file = XLSX_DIR / ftr_year / f'{prefix}_ftr.xlsx'
     opt_file = XLSX_DIR / opt_year / f'{prefix}_opt.xlsx'
 
-    if not ftr_file.exists():
+    if not ftr_csv.exists() and not ftr_file.exists():
         return {}
 
-    # 读期货（带 pickle 缓存）
-    fut = _read_cached_xlsx(ftr_file)
+    # 读期货（CSV 优先，xlsx 走 pickle 缓存）
+    fut = _read_table(ftr_csv, ftr_file)
     fut['date'] = pd.to_datetime(fut['交易日期'].astype(str), format='%Y%m%d').dt.strftime('%Y-%m-%d')
     for c in ['成交量', '收盘价', '开盘价', '最高价', '最低价', '持仓量', '成交额']:
         fut[c] = fut[c].astype(str).str.replace(',', '')
@@ -278,11 +287,11 @@ def process_symbol(sym, prefix, year, date=None):
         if row['close'] > 0:
             fut_dates[dt] = row
 
-    if not opt_file.exists():
+    if not opt_csv.exists() and not opt_file.exists():
         return {}
 
-    # 读期权
-    opt_all = _read_cached_xlsx(opt_file)
+    # 读期权（CSV 优先）
+    opt_all = _read_table(opt_csv, opt_file)
     opt_all['date'] = pd.to_datetime(opt_all['交易日期'].astype(str), format='%Y%m%d').dt.strftime('%Y-%m-%d')
 
     parsed = opt_all['合约名称'].apply(parse_opt_code)

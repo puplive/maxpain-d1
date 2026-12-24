@@ -18,9 +18,9 @@ AKShare 曾作为数据源但因不稳定已弃用，全部统一为交易所官
 
 | 交易所 | 品种 | 来源 | 数据质量 |
 |--------|------|------|----------|
-| CZCE 郑商所 | TA/MA/SA/SR/CF/RM/OI 等 | 官网 TXT | ✅ 完整 |
-| DCE 大商所 | M/C/I/P/Y/EG/EB/V 等 | 官网 XLSX | ✅ 完整 |
-| SHFE 上期所 | CU/AL/ZN/RB/HC/AU/AG/RU 等 | 官网 XLSX | ⚠️ 缺 IV/Delta，GEX 无效 |
+| CZCE 郑商所 | TA/MA/SA/SR/CF/RM/OI 等 | 官网每日 TXT（脚本增量） | ✅ 完整 |
+| DCE 大商所 | M/C/I/P/Y/EG/EB/V 等 | 官网每日行情接口 CSV（历史 xlsx/pkl 转出） | ✅ 完整 |
+| SHFE 上期所 | CU/AL/ZN/RB/HC/AU/AG/RU 等 | 官网 XLSX + 每日 .dat | ⚠️ 缺 IV/Delta，GEX 无效 |
 
 > SHFE 的 XLSX 缺少 Delta/隐含波动率字段，IV 偏斜(IVS)和 GEX 计算结果不可靠。
 
@@ -30,8 +30,11 @@ AKShare 曾作为数据源但因不稳定已弃用，全部统一为交易所官
 ├── .github/workflows/
 │   └── daily-update.yml            # 数据上传 workflow（手动触发）
 ├── scripts/
+│   ├── download_czce_cffex_gfex.py # CZCE 每日 txt 增量 + CFFEX/GFEX 年度 zip
+│   ├── download_dce.py             # DCE 每日行情接口 → CSV（Chrome CDP 过瑞数挑战）
+│   ├── download_shfe_daily.py      # SHFE 每日 .dat（官网打包数据有约一个月延迟）
 │   ├── convert_czce.py             # CZCE TXT → data/czce/*.json
-│   ├── convert_dce_xlsx.py         # DCE XLSX → data/dce/*.json
+│   ├── convert_dce_xlsx.py         # DCE CSV/XLSX → data/dce/*.json（CSV 优先）
 │   ├── convert_shfe.py             # SHFE XLSX → data/shfe/*.json
 │   ├── fetch_data.py               # AKShare 拉取（次要路径，仅 CZCE，不稳定）
 │   ├── build_web_data.py           # data/*.json → web/data/*.json（合并+计算）
@@ -80,10 +83,18 @@ python scripts/build_web_data.py
 
 ## 日常操作
 
+收盘后一条命令完成下载 + 转换 + 构建（上期所每日 .dat、大商所接口 CSV 会自动补）：
+
+```bash
+python scripts/run_all_parallel.py 20261130   # 单日，也支持整月 202611
+```
+
 ### CZCE 数据更新
 
 ```bash
-# 1. 去郑商所官网下载 TXT 文件到 file/czce/
+# 1. 年度 zip 被瑞数挑战拦截（412），改用免挑战的每日 txt 自动增量下载
+#    按交易日历只补本地最后一个日期之后的交易日，每天传 --year 不会重复下载
+python scripts/download_czce_cffex_gfex.py --year 2026
 # 2. 转换
 python scripts/convert_czce.py --date 2026              # 全年
 python scripts/convert_czce.py --date 202606            # 某月
@@ -92,28 +103,40 @@ python scripts/convert_czce.py --date 20260629          # 某天
 python scripts/build_web_data.py
 ```
 
+同一脚本还会下载 CFFEX/GFEX 年度 zip；GFEX 的 CDN 个别节点会缓存旧文件，
+脚本会查全部节点按 `Last-Modified` 从新到旧尝试，下载先写 `.part` 校验 zip 再替换。
+
 ### DCE 数据更新
 
 ```bash
-# 1. 去大商所官网下载
-#    http://www.dce.com.cn → 历史数据
-#    下载 allVarietyFtr2026.zip (期货)
-#    下载 allVarietyOpt2026.zip (期权)
-# 2. 解压到 file/dce/
-unzip -o allVarietyFtr2026.zip -d file/dce/allVarietyFtr2026
-unzip -o allVarietyOpt2026.zip -d file/dce/allVarietyOpt2026
-# 3. 转换
+# 1. 走官网每日行情接口写入 CSV（不再手动下载 zip/xlsx）
+python scripts/download_dce.py --date 20261224        # 补到某天（缺哪几天补哪几天）
+python scripts/download_dce.py --date 202612          # 某月
+python scripts/download_dce.py --date 2026            # 全年
+#    历史 xlsx/pkl 一次性转 CSV（已存在不覆盖）
+python scripts/download_dce.py --seed
+# 2. 转换（优先读 CSV，没有 CSV 才回退 xlsx/pkl）
 python scripts/convert_dce_xlsx.py --date 2026
 python scripts/convert_dce_xlsx.py --date 20260629 --symbol M
-# 4. 构建
+# 3. 构建
 python scripts/build_web_data.py
 ```
+
+- 接口有瑞数 JS 挑战，脚本会短暂弹出有界面 Chrome（无头/Playwright 过不了），
+  通过 CDP 在页面内用 XHR 调 `dayQuotes`，约 13 秒过校验后自动关闭；
+  本地 CSV 已是最新时不会启动 Chrome。
+- 接口是单边口径，写入 CSV 时按官网 xlsx 双边口径换算：成交量/持仓量/持仓量变化 ×2、
+  成交额 ×20000（万元→元），行权量不翻倍；跳过小计行和 `l2701F` 这类月均价合约。
+- CSV 存 `file/dce/allVarietyFtr{year}/{prefix}_ftr.csv`、`allVarietyOpt{year}/{prefix}_opt.csv`，
+  列名与 xlsx 一致，2020–2026 历史已转换完成。
 
 ### SHFE 数据更新
 
 ```bash
-# 1. 去上期所官网下载 XLSX 到 file/shfe/
-#    期货放 fut2026/，期权放 opt2026/
+# 1. 官网打包 XLSX 有约一个月延迟，最近数据用每日接口补（非交易日 404 自动跳过）
+python scripts/download_shfe_daily.py --date 20261130   # 某天
+python scripts/download_shfe_daily.py --date 202611     # 整月工作日
+#    历史 XLSX 仍放 file/shfe/fut{year}/、opt{year}/
 # 2. 转换
 python scripts/convert_shfe.py --date 2026        # 全年
 python scripts/convert_shfe.py --date 202607      # 某月
