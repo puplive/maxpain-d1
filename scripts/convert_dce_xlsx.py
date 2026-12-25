@@ -232,7 +232,8 @@ def _read_cached_xlsx(path):
 def _read_table(csv_path: Path, xlsx_path: Path):
     """优先读同目录 CSV（历史 xlsx 转出或每日接口增量写入），没有时回退 xlsx+pkl"""
     if csv_path.exists():
-        return pd.read_csv(csv_path, dtype={'交易日期': str})
+        # 历史行带千分位逗号、接口新行不带，统一按字符串读，后面各列本来就 to_numeric
+        return pd.read_csv(csv_path, dtype=str)
     return _read_cached_xlsx(xlsx_path)
 
 

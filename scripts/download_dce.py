@@ -148,7 +148,8 @@ def missing_days(date_arg: str) -> tuple[int, list[str]]:
         raise ValueError('--date 需为 2026 / 202612 / 20261224')
     year = int(date_s[:4])
     cal = trading_calendar(year, year)
-    all_days = sorted(d for days in cal.values() for d in days)
+    # trading_calendar 返回 YYYY-MM-DD，这里统一成 YYYYMMDD 与 CSV/参数一致
+    all_days = sorted(d.replace('-', '') for days in cal.values() for d in days)
     today = datetime.datetime.now().strftime('%Y%m%d')
     if len(date_s) == 4:
         targets = [d for d in all_days if d <= today]
